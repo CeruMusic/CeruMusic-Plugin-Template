@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "ceru.netease-account",
   name: "网易云账号",
-  version: "1.6.3",
+  version: "1.6.4",
   author: "CeruMusic",
   description: "扫码登录网易云，搜索歌曲与歌单，浏览推荐、歌单分类和排行榜，并按账号权限播放音乐",
   homepage: "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced",
@@ -275,7 +275,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:3a40571eceb0ed00440a94a62e0709898ad1e930a2c9b7c1caad8f6b96049557",
     publicKey: "MCowBQYDK2VwAyEAa+usffm3lvIRac2JGqk7gdH+6BKkZCszGzZbBxhfDxU=",
-    value: "9D2iCa7agCXge+eZrLyBTABxzY6gcv+j5gNWwejjfIbzqrS3M8KQCWG1Zcxe+3BF0QBdNxy8bWt5maK7LLxcBg=="
+    value: "N3eWHVVpLZlTa6e8uPd0PJ9FB7x8H3u6918JyXhTprtsiKrbmxlfM6ExfG2Yaa/Upo6s/s5Sb4dO+75J474SDw=="
   }
 };
 // Invisible plugin logic
@@ -649,12 +649,12 @@ const __ceru_entry = (() => {
     const str = (value) => value == null ? "" : String(value);
     const positive = (value) => Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
     const failure = (message, code = "AUTH_REQUIRED") => Object.assign(new Error(message), { code });
-    const ref = (kind, id) => ({
+    const ref = (kind, id, scope) => ({
       pluginId: ctx.plugin.id,
       providerId,
       kind,
       id: str(id),
-      ...connectionId ? { connectionId } : kind === "track" ? { scope: "provider" } : {}
+      ...scope ? { scope } : connectionId ? { connectionId } : {}
     });
     const operation = () => ({
       id: "netease-" + Date.now(),
@@ -887,8 +887,9 @@ const __ceru_entry = (() => {
         const bytes = Number(files[quality].size);
         return Number.isSafeInteger(bytes) && bytes > 0 ? [[quality, bytes]] : [];
       }));
+      const catalogTrack = !song.pc && Number(song.t ?? 0) === 0;
       return {
-        ref: ref("track", song.id),
+        ref: ref("track", song.id, catalogTrack ? "provider" : void 0),
         title: str(song.name),
         subtitle: asArray(song.ar || song.artists).map((a) => a.name).join("、"),
         durationMs: positive(song.dt || song.duration),
