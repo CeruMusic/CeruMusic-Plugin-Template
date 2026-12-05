@@ -56,7 +56,7 @@
     {
       "id": "ceru.netease-account",
       "name": "网易云账号",
-      "version": "1.6.3",
+      "version": "1.6.4",
       "description": "CeruMusic v3 网易云插件，使用宿主账号菜单和凭据保险箱，提供推荐、歌单、搜索、排行榜及播放能力",
       "author": "CeruMusic",
       "license": "MIT",
@@ -64,7 +64,7 @@
       "entry": "plugin.js",
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/ceru.netease-account/plugin.js",
-      "sha256": "15a7fcb7b7efafa95034793b52b04c422da8378b7c216b564bbbfaac48b11d57"
+      "sha256": "a293b66cefbf734c4eed99bdda38bcfd55c22204a9545b2b4703dfd6db24f76b"
     },
     {
       "id": "ceru.webdav-sync",
