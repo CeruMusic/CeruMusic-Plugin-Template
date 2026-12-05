@@ -21,6 +21,60 @@ async function localFile(base, file) {
     throw new Error('Path escapes contribution directory')
   return actual
 }
+async function catalogIcon(icon, { dir, id, expectedApiVersion }) {
+  const invalid = () => {
+    throw new Error(id + ': invalid plugin.json icon')
+  }
+  if (!icon || typeof icon !== 'object' || Array.isArray(icon)) invalid()
+  if (icon.hue !== undefined && !(Number.isInteger(icon.hue) && icon.hue >= 0 && icon.hue < 360))
+    invalid()
+  if (
+    icon.type === 'preset' &&
+    [
+      'mobile',
+      'play-circle',
+      'file-import',
+      'cloud',
+      'user-circle',
+      'swap',
+      'sound',
+      'music',
+    ].includes(icon.name)
+  )
+    return icon
+  if (
+    icon.type === 'emoji' &&
+    typeof icon.text === 'string' &&
+    icon.text.length <= 48 &&
+    /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(icon.text) &&
+    [...new Intl.Segmenter().segment(icon.text)].length === 1
+  )
+    return icon
+  if (icon.type !== 'image' || typeof icon.src !== 'string' || icon.src.length > 2048) invalid()
+  if (icon.src.startsWith('https://')) {
+    const url = new URL(icon.src)
+    if (url.username || url.password) invalid()
+    return icon
+  }
+  const parts = icon.src.split('/')
+  if (
+    !/\.(png|jpe?g|webp|svg)$/i.test(icon.src) ||
+    parts.some((part) => !part || part.startsWith('.') || /[\\:?#%]/.test(part))
+  )
+    invalid()
+  const asset = await localFile(dir, icon.src)
+  if (!(await lstat(asset)).isFile()) invalid()
+  return {
+    ...icon,
+    src:
+      'https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v' +
+      expectedApiVersion +
+      '/' +
+      id +
+      '/' +
+      parts.map(encodeURIComponent).join('/'),
+  }
+}
 let templates = 0
 for (const entry of await readdir(join(root, 'templates'), { withFileTypes: true })) {
   if (!entry.isDirectory()) continue
@@ -67,6 +121,7 @@ for (const submission of submissions) {
   const meta = await json(join(dir, 'plugin.json'))
   if (!safeId.test(meta.id) || id !== meta.id)
     throw new Error('Plugin directory must match its stable id')
+  if (meta.icon !== undefined) meta.icon = await catalogIcon(meta.icon, submission)
   for (const key of ['name', 'version', 'description', 'author', 'license', 'source'])
     if (typeof meta[key] !== 'string' || !meta[key])
       throw new Error('Missing plugin metadata: ' + key)

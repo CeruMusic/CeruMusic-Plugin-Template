@@ -30,6 +30,7 @@ plugins/v2/example.author.plugin/
 {
   "id": "example.author.plugin",
   "name": "示例插件",
+  "icon": { "type": "preset", "name": "music", "hue": 169 },
   "version": "1.0.0",
   "description": "简要说明插件的实际用途",
   "author": "作者名称",
@@ -43,6 +44,20 @@ plugins/v2/example.author.plugin/
 必填字段包括稳定的 `id`、展示名、插件版本、描述、作者、许可证和投稿页 `source`。投稿页用于查看本仓库收录的安装说明和文件。`sourceCode` 是可选字段，只在作者愿意公开源码且已有自己的公开仓库时填写。它应指向对应开发者维护的仓库，不要指向本投稿仓库里的构建产物目录。未开源时省略即可。
 
 本地成品使用 `entry` 指定 `.js` 文件。也可以使用 `download` 和 `sha256` 指向作者发布的固定版本文件，URL 必须为 HTTPS，SHA-256 必须是 64 位十六进制摘要；远端记录还要声明 `apiVersion` 为 `2` 或 `3`。`entry` 与 `download` 二选一。索引中的 API 版本由本地制品 manifest 识别，不能仅根据目录名或文档推断。
+
+### 市场图标
+
+在插件目录的 `plugin.json` 中填写可选字段 `icon`。市场列表和安装详情共用该图标。省略时客户端显示默认图标。调整图标只需重新生成索引，无需重新打包或签名。
+
+| 类型 | `icon` 示例 | 展示效果 |
+| --- | --- | --- |
+| 内置图案 | `{ "type": "preset", "name": "sound", "hue": 258 }` | 紫色底的扬声器，图案随客户端提供，可离线显示 |
+| Emoji | `{ "type": "emoji", "text": "🎧", "hue": 169 }` | 单个 Emoji，支持肤色和组合表情 |
+| 图片 | `{ "type": "image", "src": "assets/icon.webp" }` | 将图片放在插件目录中，也可填写公开的 HTTPS 图片地址 |
+
+`hue` 可省略，取值为 0 到 359 的整数。内置图案可选 `mobile`、`play-circle`、`file-import`、`cloud`、`user-circle`、`swap`、`sound`、`music`。仓库内图片支持 PNG、JPEG、WebP 和 SVG。提交时校验器会检查本地图片文件，并在生成的索引中写入完整地址。客户端仅将图片作为图像展示。
+
+### 插件说明
 
 README 至少说明：
 
