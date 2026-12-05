@@ -1,7 +1,7 @@
 {
   "id": "local.lan-remote",
   "name": "澜音伴屏",
-  "version": "0.1.24",
+  "version": "0.1.26",
   "description": "在同一 Wi-Fi 下，用手机看同步歌词、管理队列，控制电脑上的澜音播放。",
   "author": "时迁酱",
   "license": "AGPL-3.0-only",
