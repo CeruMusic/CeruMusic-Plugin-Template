@@ -4,13 +4,17 @@
 
 Windows 系统媒体控件（SMTC）和手机锁屏可显示歌曲、歌手、封面和进度，并能控制播放、暂停、切歌、定位。「此浏览器」控制本机音频，「澜音电脑」把相同的操作发给电脑。纯遥控模式下，部分系统只为正在本机出声的应用显示媒体卡片。
 
+手机横屏默认在左侧显示封面、歌名与播放控制，右侧显示歌词。进度条和播放键保持可见，队列、设备和播放模式沿用手机抽屉。屏幕较矮时优先缩小封面，旋转时按刘海和系统手势区的位置调整间距。
+
+打开歌词时，伴屏会尝试保持当前设备亮屏。手机仍可通过原来的局域网 HTTP 地址访问。收起歌词或切到后台会释放常亮，回到歌词页时重新申请。
+
 ## 界面预览
 
-![桌面播放页与同步歌词](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.26/docs/screenshots/remote-main.webp)
+![桌面播放页与同步歌词](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.28/docs/screenshots/remote-main.webp)
 
 | 手机播放页 | 手机播放队列 |
 | --- | --- |
-| ![手机播放页](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.26/docs/screenshots/remote-phone.webp) | ![手机播放队列](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.26/docs/screenshots/remote-queue.webp) |
+| ![手机播放页](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.28/docs/screenshots/remote-phone.webp) | ![手机播放队列](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.28/docs/screenshots/remote-queue.webp) |
 
 ## 安装与使用
 
@@ -59,6 +63,6 @@ Windows 系统媒体控件（SMTC）和手机锁屏可显示歌曲、歌手、�
 
 ## 版本与验证
 
-0.1.26 使用 Host API `^3.0.0`。已通过类型检查、页面、遥控与音频回归测试。两个插件的构建产物经澜音服务路由连接后，Chrome 使用合成 AAC 测试了浏览器接力、拖动进度和音频分段，退出账号会撤销临时地址。真实手机和付费账号曲库未在本次发布中复测。
+0.1.28 使用 Host API `^3.0.0`，已通过类型检查、页面、遥控与音频回归测试。Chrome 触屏模拟覆盖横竖屏切换、左右两侧安全区和低至 220 CSS 像素的横屏高度。Windows Chrome 已验证歌词页申请和释放屏幕常亮。手机真机常亮效果受浏览器和省电策略影响。
 
 作者为时迁酱，许可证为 AGPL-3.0-only。[作者主页](https://shiqianjiang.cn) · [源码、截图与构建说明](https://github.com/timeshiftsauce/ceru-lan-remote) · [反馈问题](https://github.com/timeshiftsauce/ceru-lan-remote/issues) · [第三方声明](THIRD_PARTY_NOTICES.md)
