@@ -24,20 +24,19 @@ npx skills add CeruMusic/CeruMusic-Plugin-Cli --skill cerumusic-plugin-dev --age
 **让助手修改模板。** 用助手打开 `my-importer`，在新会话里发送下面的需求。
 
 ```text
-使用 $cerumusic-plugin-dev 修改当前导入器。每行输入「ID|歌名|歌手」，
+使用 $cerumusic-plugin-dev 修改当前导入器。每条记录格式为「ID|歌名|歌手」，记录间用半角分号分隔。
+让它出现在「选择导入方式」面板：声明 playlist.import 菜单并绑定打开本导入器的 action。
 按 ID 去重，保留首次出现的顺序和歌手。两首同名但 ID 不同的歌都要保留。
 只导入本地演示元数据。请运行类型检查、构建和成品校验，并告诉我怎样在桌面验证。
 ```
 
-**在澜音里试一次。** 运行 `npm run dev`，等待 `CERU_BUILD_READY`。在 **设置 → 插件管理 → 管理设置 → 本地开发** 开启 **插件开发者模式**，添加输出的 `dist/plugin.js`。在歌单导入窗口选择这个导入器，逐行粘贴以下数据。
+**在澜音里试一次。** 运行 `npm run dev`，等待 `CERU_BUILD_READY`。在 **设置 → 插件管理 → 管理设置 → 本地开发** 开启 **插件开发者模式**，添加输出的 `dist/plugin.js`。在歌单导入窗口选择这个导入器，将下面一整行粘贴进输入框。
 
 ```text
-101|晨光|林舟
-102|晨光|许遥
-101|晨光|林舟
+101|晨光|林舟;102|晨光|许遥;101|晨光|重复记录
 ```
 
-导入后应有两首「晨光」，林舟在前、许遥在后。分发前运行 `npm run build` 和 `npm run validate`，把本次校验通过的 JS 交给使用者。[v3 开发教程](https://ceru.docs.shiqianjiang.cn/guide/plugins/v3/ai-development.html)
+导入后应有两首「晨光」，林舟在前、许遥在后，重复的 ID 保留第一次出现的歌手。分发前运行 `npm run build` 和 `npm run validate`，把本次校验通过的 JS 交给使用者。[可运行的 JS 对照示例](https://github.com/CeruMusic/CeruMusic-Plugin-Cli/blob/main/packages/cli/skills/cerumusic-plugin-dev/references/import.md#fixture) · [v3 开发教程](https://ceru.docs.shiqianjiang.cn/guide/plugins/v3/ai-development.html)
 
 ## 创建工程
 
