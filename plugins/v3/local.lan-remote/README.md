@@ -10,17 +10,17 @@ Windows 系统媒体控件（SMTC）和手机锁屏可显示歌曲、歌手、�
 
 ## 界面预览
 
-![桌面播放页与同步歌词](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.30/docs/screenshots/remote-main.webp)
+![桌面播放页与同步歌词](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.31/docs/screenshots/remote-main.webp)
 
 | 手机播放页 | 手机播放队列 |
 | --- | --- |
-| ![手机播放页](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.30/docs/screenshots/remote-phone.webp) | ![手机播放队列](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.30/docs/screenshots/remote-queue.webp) |
+| ![手机播放页](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.31/docs/screenshots/remote-phone.webp) | ![手机播放队列](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.31/docs/screenshots/remote-queue.webp) |
 
 ## 安装与使用
 
 1. 在支持 Host API v3 的澜音桌面版中添加本社区的 v3 订阅，刷新并安装「澜音伴屏」。也可以下载本目录的 `plugin.js`，在插件管理中从本地文件安装。
 2. 打开侧栏「澜音伴屏」，授予服务权限并启用局域网访问。集成 Core 3.0.2 或以上的桌面宿主会在服务启动后直接显示可复制的手机访问地址。手机连上同一个 Wi-Fi，选择同网段的地址打开。旧宿主可手动输入电脑的局域网 IP 和侧栏端口。
-3. 手机点封面可以查看歌词，点队列中的曲目可以切歌。投放按钮可以选择电脑输出、此浏览器或澜音发现的 DLNA 设备。主动扫描与停止投屏在电脑的音频输出设置中操作。服务会记住上次端口，占用时自动更换；侧栏「更换端口」可手动刷新。
+3. 手机点封面可以查看歌词，点队列中的曲目可以切歌。投放按钮可以选择电脑输出、此浏览器或澜音发现的 DLNA 设备。更新桌面端后，点击「扫描设备」查找音箱或电视，点击「停止投屏」恢复本机播放。旧版桌面可从「电脑设置」进入音频输出。服务会记住上次端口，占用时自动更换；侧栏「更换端口」可手动刷新。
 
 ## 权限与数据
 
