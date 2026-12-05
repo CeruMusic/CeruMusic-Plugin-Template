@@ -2,6 +2,16 @@
 
 在同一 Wi-Fi 下，用手机或电脑浏览器打开澜音的播放页，可以看同步歌词、拖动进度、点歌和管理队列。在「播放设备」中选择「此浏览器」后，浏览器从当前位置接力播放，电脑静音跟随。切回「澜音电脑」时恢复原音量。
 
+Windows 系统媒体控件（SMTC）和手机锁屏可显示歌曲、歌手、封面和进度，并能控制播放、暂停、切歌、定位。「此浏览器」控制本机音频，「澜音电脑」把相同的操作发给电脑。纯遥控模式下，部分系统只为正在本机出声的应用显示媒体卡片。
+
+## 界面预览
+
+![桌面播放页与同步歌词](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.26/docs/screenshots/remote-main.webp)
+
+| 手机播放页 | 手机播放队列 |
+| --- | --- |
+| ![手机播放页](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.26/docs/screenshots/remote-phone.webp) | ![手机播放队列](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.26/docs/screenshots/remote-queue.webp) |
+
 ## 安装与使用
 
 1. 在支持 Host API v3 的澜音桌面版中添加本社区的 v3 订阅，刷新并安装「澜音伴屏」。也可以下载本目录的 `plugin.js`，在插件管理中从本地文件安装。
@@ -15,8 +25,40 @@
 - 设备控制用于列出和选择音频输出，曲库写入用于设置收藏。插件接力播放期间会保存电脑原音量，以便交回或中断后恢复。
 - 插件无需单独填写账号、Cookie 或 API Key。音源授权沿用用户在澜音中的配置。
 
+- 调用音源插件服务（`services.consume`）用于领取已授权的单曲回环地址，伴屏按需读取音频分段。
+
+## 音源插件如何适配浏览器接力
+
+如果音源返回浏览器能播放的 HTTP(S) 音频地址，可以直接接力。如果普通解析结果是宿主专用的 `ceru-media://`，音源可以通过下面的插件间服务，把本次已授权的音频交给伴屏。手机始终只请求伴屏的 `/api/audio/<ticket>`。
+
+1. **在音源清单声明服务。** 假设音源的 provider ID 是 `demo`，在 `manifest.provides.services` 中加入以下条目。服务名末尾使用实际的 provider ID。
+
+   ```json
+   { "id": "browser-audio.demo", "version": "1.0.0", "methods": ["open"] }
+   ```
+
+2. **保存本次解析对应的音频。** 在正常的 `tracks.resolve` 中校验账号和播放权限后，为这一次解析创建临时记录。普通解析结果照常交给澜音，并带上 `expiresAt`（Unix 毫秒时间戳）。用曲目 ID 和该时间戳识别这次解析，同一曲目并发解析时要能区分记录。音源在电脑回环地址提供浏览器能解码的音频，使用不透明的临时路径。账号退出或切换、插件停用、记录过期时，撤销对应地址。
+
+3. **注册 `open`。** 伴屏用 `{ trackId, expiresAt }` 领取刚才的记录。成功时返回 `{ url }`，记录不存在或已失效时返回 `null`。下例的 `lookupAuthorizedAudio` 由音源实现，它查找对应记录并复核当前授权。
+
+   ```js
+   ctx.services.register('browser-audio.demo', {
+     open(input, call) {
+       if (call.callerPluginId !== 'local.lan-remote') throw Error('调用方未授权')
+       if (typeof input?.trackId !== 'string' || !Number.isSafeInteger(input.expiresAt)) return null
+       if (input.expiresAt <= Date.now()) return null
+       const audio = lookupAuthorizedAudio(input.trackId, input.expiresAt)
+       return audio ? { url: audio.url } : null
+     }
+   })
+   ```
+
+4. **接入伴屏清单。** 向伴屏仓库提交一个可选依赖条目，放在 `manifest.uses.plugins`。例如 `{ "pluginId": "example.source", "service": "browser-audio.demo", "version": "^1.0.0", "optional": true }`。其中 `pluginId` 是音源的 manifest ID。安装包含该声明的伴屏和新版音源，并在澜音中允许伴屏调用音源服务、访问本机网络和分段读取音频。
+
+5. **验证播放与拖动。** `url` 使用 `http://127.0.0.1:<端口>/…` 或 IPv6 回环 `http://[::1]:<端口>/…`。音源处理单段 `Range` 请求，例如 `Range: bytes=1000-1999`。对长度为 8000 字节的测试音频，应返回 `206`、`Content-Range: bytes 1000-1999/8000`、正确的音频 MIME 和对应的 1000 字节；越界时返回 `416` 和 `Content-Range: bytes */8000`。在手机选「此浏览器」，从中段播放并拖动，确认网页的音频请求都发往伴屏。退出音源账号后再次请求原地址，应当无法读取音频。上游账号凭据始终由音源保管。
+
 ## 版本与验证
 
-0.1.24 使用 Host API `^3.0.0`。构建产物已通过类型检查、路由与页面测试、音频 Range 与交接回归，以及作者公钥签名校验。Chrome 使用测试音频验证了列表循环、单曲循环和末曲停止，也覆盖电脑抢先切歌和下一首延迟加载。真实手机长时间播放和实体 DLNA 音箱未在本次发布中复测。
+0.1.26 使用 Host API `^3.0.0`。已通过类型检查、页面、遥控与音频回归测试。两个插件的构建产物经澜音服务路由连接后，Chrome 使用合成 AAC 测试了浏览器接力、拖动进度和音频分段，退出账号会撤销临时地址。真实手机和付费账号曲库未在本次发布中复测。
 
 作者为时迁酱，许可证为 AGPL-3.0-only。[作者主页](https://shiqianjiang.cn) · [源码、截图与构建说明](https://github.com/timeshiftsauce/ceru-lan-remote) · [反馈问题](https://github.com/timeshiftsauce/ceru-lan-remote/issues) · [第三方声明](THIRD_PARTY_NOTICES.md)
