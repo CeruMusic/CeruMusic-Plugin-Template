@@ -1,6 +1,11 @@
 {
   "id": "chaochao.roam",
   "name": "私人漫游",
+  "icon": {
+    "type": "preset",
+    "name": "sound",
+    "hue": 258
+  },
   "version": "0.2.0",
   "description": "基于当前播放的歌曲不断推荐相似作品，队列快放完时自动续歌，像网易云私人漫游一样可以一直听下去",
   "author": "chaochao × DeepSeek",

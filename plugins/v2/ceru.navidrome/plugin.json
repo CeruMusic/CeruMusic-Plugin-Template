@@ -1,6 +1,11 @@
 {
   "id": "ceru.navidrome",
   "name": "Navidrome",
+  "icon": {
+    "type": "preset",
+    "name": "cloud",
+    "hue": 206
+  },
   "version": "1.1.1",
   "description": "将自己的 Navidrome 音乐库接入澜音搜索、歌单、播放与歌词",
   "author": "CeruMusic",
