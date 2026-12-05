@@ -10,11 +10,11 @@ Windows 系统媒体控件（SMTC）和手机锁屏可显示歌曲、歌手、�
 
 ## 界面预览
 
-![桌面播放页与同步歌词](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.31/docs/screenshots/remote-main.webp)
+![桌面播放页与同步歌词](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.32/docs/screenshots/remote-main.webp)
 
 | 手机播放页 | 手机播放队列 |
 | --- | --- |
-| ![手机播放页](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.31/docs/screenshots/remote-phone.webp) | ![手机播放队列](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.31/docs/screenshots/remote-queue.webp) |
+| ![手机播放页](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.32/docs/screenshots/remote-phone.webp) | ![手机播放队列](https://raw.githubusercontent.com/timeshiftsauce/ceru-lan-remote/v0.1.32/docs/screenshots/remote-queue.webp) |
 
 ## 安装与使用
 
@@ -62,6 +62,8 @@ Windows 系统媒体控件（SMTC）和手机锁屏可显示歌曲、歌手、�
 5. **验证播放与拖动。** `url` 使用 `http://127.0.0.1:<端口>/…` 或 IPv6 回环 `http://[::1]:<端口>/…`。音源处理单段 `Range` 请求，例如 `Range: bytes=1000-1999`。对长度为 8000 字节的测试音频，应返回 `206`、`Content-Range: bytes 1000-1999/8000`、正确的音频 MIME 和对应的 1000 字节；越界时返回 `416` 和 `Content-Range: bytes */8000`。在手机选「此浏览器」，从中段播放并拖动，确认网页的音频请求都发往伴屏。退出音源账号后再次请求原地址，应当无法读取音频。上游账号凭据始终由音源保管。
 
 ## 版本与验证
+
+0.1.32 修复设备面板刷新：扫描后立即列出新发现的 DLNA 设备，并保留电脑本地输出和选中状态。桌面侧栏明确标注局域网 IP 与访问地址。本版已通过类型检查、签名校验及遥控、页面和音频输出离线回归。
 
 0.1.28 使用 Host API `^3.0.0`，已通过类型检查、页面、遥控与音频回归测试。Chrome 触屏模拟覆盖横竖屏切换、左右两侧安全区和低至 220 CSS 像素的横屏高度。Windows Chrome 已验证歌词页申请和释放屏幕常亮。手机真机常亮效果受浏览器和省电策略影响。
 
