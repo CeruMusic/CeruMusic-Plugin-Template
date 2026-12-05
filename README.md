@@ -8,6 +8,30 @@
 
 工具链、SDK、构建器与 Electron 调试工作台在 [CeruMusic-Plugin-Cli](https://github.com/CeruMusic/CeruMusic-Plugin-Cli) 维护。
 
+## 安装和使用澜音插件开发 Skill（可复制提示词）
+
+先用 Codex 或 Claude Code 打开自己的插件工作目录（可以是空目录）。下面两段分别粘贴到助手对话框。安装需要 Node.js 22.12 或以上、npm 和网络连接。
+
+**① 安装提示词**　发给当前助手，让它执行安装并检查文件。
+
+```text
+请在当前工作目录为你自己安装澜音插件开发技能 cerumusic-plugin-dev，安装范围选当前项目。
+如果你是 Codex，执行下面这条命令。如果你是 Claude Code，把命令里的 --agent codex 换成 --agent claude-code 再执行。
+npx --yes skills add CeruMusic/CeruMusic-Plugin-Cli --skill cerumusic-plugin-dev --agent codex -y
+安装后，打开已安装的 SKILL.md，告诉我实际路径，并确认同目录下有 references/ 和 examples/。
+```
+
+**② 使用提示词**　在同一目录新开一个助手会话，粘贴下面这段。已有明确需求时，把第二行换成你的需求。
+
+```text
+使用当前项目的 cerumusic-plugin-dev 技能，带我从零做一个澜音 v3 插件。
+先问我想做什么插件、用户会在澜音哪里操作，以及我希望看到什么结果。等我回答后再选模板。
+跟我确定一个能在桌面验证的例子，然后实现、测试、构建并校验，给我生成的 JS 路径和试用步骤。
+如果我需要上线，再按我选的渠道发布，并验证用户实际下载到的文件。
+```
+
+想直接练习如何从模板开发，可以在下文跟做一个歌单导入器。[在线安装与使用教程](https://ceru.docs.shiqianjiang.cn/guide/plugins/v3/ai-development.html#skill-prompts)
+
 ## 用 AI 从模板开发插件
 
 按用户在澜音里的操作选模板。让宿主搜索你的曲库用 `source`，在宿主导入窗口粘贴歌单用 `importer`，添加侧栏或设置页用 `page-extension`，修改播放或入队行为用 `playback-hook`。插件开发技能由 CLI 仓库统一维护。[技能源码](https://github.com/CeruMusic/CeruMusic-Plugin-Cli/tree/main/packages/cli/skills/cerumusic-plugin-dev)
