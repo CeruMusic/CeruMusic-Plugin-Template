@@ -26,6 +26,20 @@
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/chaochao.roam.v3/plugin.js",
       "sha256": "b1643b0a97393d0a3de2405da902f0a681e29897ee90dd1e6f09eb536b437c34"
+    },
+    {
+      "id": "local.lan-remote",
+      "name": "澜音伴屏",
+      "version": "0.1.24",
+      "description": "在同一 Wi-Fi 下，用手机看同步歌词、管理队列，控制电脑上的澜音播放。",
+      "author": "时迁酱",
+      "license": "AGPL-3.0-only",
+      "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/local.lan-remote",
+      "sourceCode": "https://github.com/timeshiftsauce/ceru-lan-remote",
+      "entry": "plugin.js",
+      "apiVersion": 3,
+      "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/local.lan-remote/plugin.js",
+      "sha256": "40b350021a00cdb70be1d914f11ccdff7b5133659762498b7174aea3d9caac08"
     }
   ]
 }
