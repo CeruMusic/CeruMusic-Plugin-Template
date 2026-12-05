@@ -8,12 +8,43 @@
 
 工具链、SDK、构建器与 Electron 调试工作台在 [CeruMusic-Plugin-Cli](https://github.com/CeruMusic/CeruMusic-Plugin-Cli) 维护。
 
+## 用 AI 从模板开发插件
+
+按用户在澜音里的操作选模板。让宿主搜索你的曲库用 `source`，在宿主导入窗口粘贴歌单用 `importer`，添加侧栏或设置页用 `page-extension`，修改播放或入队行为用 `playback-hook`。插件开发技能由 CLI 仓库统一维护。[技能源码](https://github.com/CeruMusic/CeruMusic-Plugin-Cli/tree/main/packages/cli/skills/cerumusic-plugin-dev)
+
+**创建一个歌单导入器。** 准备 Node.js 22.12 或以上和 npm，在想存放插件的目录运行以下命令。已有工程可在其根目录直接执行最后一行。Claude Code 用户将 `codex` 换成 `claude-code`。
+
+```sh
+npx --yes create-ceru-plugin@3.0.1 my-importer --template importer --lang ts
+cd my-importer
+npm install
+npx skills add CeruMusic/CeruMusic-Plugin-Cli --skill cerumusic-plugin-dev --agent codex
+```
+
+**让助手修改模板。** 用助手打开 `my-importer`，在新会话里发送下面的需求。
+
+```text
+使用 $cerumusic-plugin-dev 修改当前导入器。每行输入「ID|歌名|歌手」，
+按 ID 去重，保留首次出现的顺序和歌手。两首同名但 ID 不同的歌都要保留。
+只导入本地演示元数据。请运行类型检查、构建和成品校验，并告诉我怎样在桌面验证。
+```
+
+**在澜音里试一次。** 运行 `npm run dev`，等待 `CERU_BUILD_READY`。在 **设置 → 插件管理 → 管理设置 → 本地开发** 开启 **插件开发者模式**，添加输出的 `dist/plugin.js`。在歌单导入窗口选择这个导入器，逐行粘贴以下数据。
+
+```text
+101|晨光|林舟
+102|晨光|许遥
+101|晨光|林舟
+```
+
+导入后应有两首「晨光」，林舟在前、许遥在后。分发前运行 `npm run build` 和 `npm run validate`，把本次校验通过的 JS 交给使用者。[v3 开发教程](https://ceru.docs.shiqianjiang.cn/guide/plugins/v3/ai-development.html)
+
 ## 创建工程
 
-v3 候选包尚未发布。若拿到本地开发套件，请按套件的 README 运行 `npm run create -- ../my-plugin --template playback-hook --lang ts`；它会将匹配版本的工具包复制到新工程。不要用 npm 的 latest 验收这套模板。
+使用已发布的 v3 创建器生成包含 CLI 和 SDK 依赖声明的工程。使用本地开发套件时，请按套件 README 创建工程，确保工具包和模板版本匹配。
 
 ```bash
-ceru-plugin init my-plugin --template vue --lang ts
+npx --yes create-ceru-plugin@3.0.1 my-plugin --template vue --lang ts
 cd my-plugin
 npm install
 npm run dev
