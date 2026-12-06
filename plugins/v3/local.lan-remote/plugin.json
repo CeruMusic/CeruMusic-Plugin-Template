@@ -6,7 +6,7 @@
     "name": "mobile",
     "hue": 169
   },
-  "version": "0.1.37",
+  "version": "0.1.38",
   "description": "在同一 Wi-Fi 下，用手机看同步歌词、管理队列，控制电脑上的澜音播放。",
   "author": "时迁酱",
   "license": "AGPL-3.0-only",
