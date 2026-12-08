@@ -20,6 +20,24 @@
       "sha256": "a293b66cefbf734c4eed99bdda38bcfd55c22204a9545b2b4703dfd6db24f76b"
     },
     {
+      "id": "ceru.traditional-lyrics",
+      "name": "繁体歌词",
+      "version": "1.0.0",
+      "description": "使用 OpenCC 词库将简体歌词转换为繁体显示（支持台湾正体/香港繁体/标准繁体），保留逐字时间轴且不转换罗马音",
+      "author": "澜音",
+      "license": "MIT",
+      "icon": {
+        "type": "preset",
+        "name": "music"
+      },
+      "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/ceru.traditional-lyrics",
+      "sourceCode": "https://github.com/timeshiftsauce/ceru-plugin-traditional-lyrics",
+      "entry": "plugin.js",
+      "apiVersion": 3,
+      "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/ceru.traditional-lyrics/plugin.js",
+      "sha256": "63cdb1cdfa8813dc9d2007f1b0f75651a56dbda4e3c96d2254de7ebc2116208e"
+    },
+    {
       "id": "chaochao.roam.v3",
       "name": "私人漫游 V3",
       "icon": {
