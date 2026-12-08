@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "ceru.traditional-lyrics",
   name: "繁体歌词",
-  version: "1.0.0",
+  version: "1.1.0",
   author: "澜音",
   description: "使用 OpenCC 词库将简体歌词转换为繁体显示（支持台湾正体/香港繁体/标准繁体），保留逐字时间轴且不转换罗马音",
   engines: {
