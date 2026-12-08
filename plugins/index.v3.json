@@ -63,7 +63,7 @@
         "name": "mobile",
         "hue": 169
       },
-      "version": "0.1.38",
+      "version": "0.1.39",
       "description": "在同一 Wi-Fi 下，用手机看同步歌词、管理队列，控制电脑上的澜音播放。",
       "author": "时迁酱",
       "license": "AGPL-3.0-only",
@@ -72,7 +72,7 @@
       "entry": "plugin.js",
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/local.lan-remote/plugin.js",
-      "sha256": "dc9c7b2a14a17f667a1450149ed4eea911ad018f66bf54441497378058652a04"
+      "sha256": "57d170544c6758989140e2d93adc282ff1a3e150e7a9a5efcca29c38fb7e5f7d"
     }
   ]
 }
