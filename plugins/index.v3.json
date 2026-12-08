@@ -22,7 +22,7 @@
     {
       "id": "ceru.traditional-lyrics",
       "name": "繁体歌词",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "使用 OpenCC 词库将简体歌词转换为繁体显示（支持台湾正体/香港繁体/标准繁体），保留逐字时间轴且不转换罗马音",
       "author": "澜音",
       "license": "MIT",
@@ -35,7 +35,7 @@
       "entry": "plugin.js",
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/ceru.traditional-lyrics/plugin.js",
-      "sha256": "63cdb1cdfa8813dc9d2007f1b0f75651a56dbda4e3c96d2254de7ebc2116208e"
+      "sha256": "9efdc7ee9d6f45bbfbd567e059e776479b04ce45de5a2b91c032c400364c39d9"
     },
     {
       "id": "chaochao.roam.v3",
