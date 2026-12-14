@@ -56,6 +56,19 @@
       "sha256": "b1643b0a97393d0a3de2405da902f0a681e29897ee90dd1e6f09eb536b437c34"
     },
     {
+      "id": "lemon.bodian-account",
+      "name": "波点音乐",
+      "version": "2.0.6",
+      "description": "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐",
+      "author": "lemon",
+      "license": "MIT",
+      "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/lemon.bodian-account",
+      "entry": "plugin.js",
+      "apiVersion": 3,
+      "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/lemon.bodian-account/plugin.js",
+      "sha256": "333ed15225ad5509106f9a164f67687c15e56ed90caff23304a85b6ac91ba794"
+    },
+    {
       "id": "local.lan-remote",
       "name": "澜音伴屏",
       "icon": {
@@ -73,6 +86,24 @@
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/local.lan-remote/plugin.js",
       "sha256": "57d170544c6758989140e2d93adc282ff1a3e150e7a9a5efcca29c38fb7e5f7d"
+    },
+    {
+      "id": "local.lyric-bridge",
+      "name": "麻匪壁纸驱动器",
+      "icon": {
+        "type": "preset",
+        "name": "play-circle",
+        "hue": 26
+      },
+      "version": "1.0.1",
+      "description": "为 Wallpaper Engine「麻匪 CD光盘磁带四合一 媒体识别」提供第三方联动。无需另开潮汐歌词，直接同步澜音的封面、进度和歌词，减少同名歌曲错配。支持壁纸暂停、切歌、拖动进度和随澜音启动。兼容 LyricBridge。",
+      "author": "时迁酱",
+      "license": "MIT",
+      "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/local.lyric-bridge",
+      "entry": "plugin.js",
+      "apiVersion": 3,
+      "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/local.lyric-bridge/plugin.js",
+      "sha256": "4b1eebefb46a09421df8eb0411ebbe9d9b451fe9bc126624aef04771a918d04e"
     }
   ]
 }
