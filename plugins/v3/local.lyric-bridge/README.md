@@ -26,5 +26,5 @@
 
 ## 验证与许可
 
-- 已在 Node.js 22 与 `@shiqianjiang/ceru-plugin-cli` 3.2.0 下通过协议与服务回归测试（`npm test`，覆盖偏移校准、双语译文、旧帧过滤、端口冲突回退、封面增量推送、暂停快照与撤权降级）、类型检查（`npm run typecheck`）、兼容性检查（`npm run check:compat`）、签名构建与制品校验（`npm run build && npm run validate`），以及社区索引静态校验。Wallpaper Engine 真机壁纸联调需在本机安装 Wallpaper Engine 的 Windows 桌面环境验收。
+- 已在 Node.js 22 与 `@shiqianjiang/ceru-plugin-cli` 3.2.0 下通过协议与服务回归测试（`npm test`，覆盖偏移校准、双语译文、旧帧过滤、后台 1 秒节流下的本地单调时钟外推防回跳、端口冲突回退、封面增量推送、暂停快照与撤权降级）、类型检查（`npm run typecheck`）、兼容性检查（`npm run check:compat`）、签名构建与制品校验（`npm run build && npm run validate`），以及社区索引静态校验。Wallpaper Engine 真机壁纸联调需在本机安装 Wallpaper Engine 的 Windows 桌面环境验收。
 - 作者：时迁酱 · 许可证：[MIT](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [问题反馈](https://github.com/CeruMusic/CeruMusic-Plugin-Template/issues)
