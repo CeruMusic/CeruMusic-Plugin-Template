@@ -217,6 +217,24 @@
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/local.lan-remote/plugin.js",
       "sha256": "57d170544c6758989140e2d93adc282ff1a3e150e7a9a5efcca29c38fb7e5f7d"
+    },
+    {
+      "id": "local.lyric-bridge",
+      "name": "麻匪壁纸驱动器",
+      "icon": {
+        "type": "preset",
+        "name": "play-circle",
+        "hue": 26
+      },
+      "version": "1.0.1",
+      "description": "为 Wallpaper Engine「麻匪 CD光盘磁带四合一 媒体识别」提供第三方联动。无需另开潮汐歌词，直接同步澜音的封面、进度和歌词，减少同名歌曲错配。支持壁纸暂停、切歌、拖动进度和随澜音启动。兼容 LyricBridge。",
+      "author": "时迁酱",
+      "license": "MIT",
+      "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/local.lyric-bridge",
+      "entry": "plugin.js",
+      "apiVersion": 3,
+      "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/local.lyric-bridge/plugin.js",
+      "sha256": "4b1eebefb46a09421df8eb0411ebbe9d9b451fe9bc126624aef04771a918d04e"
     }
   ]
 }
