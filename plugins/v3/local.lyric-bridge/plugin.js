@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "local.lyric-bridge",
   name: "麻匪壁纸驱动器",
-  version: "1.0.1",
+  version: "1.0.2",
   publisher: "时迁酱",
   description: "为 Wallpaper Engine「麻匪 CD光盘磁带四合一 媒体识别」提供第三方联动。无需另开潮汐歌词，直接同步澜音的封面、进度和歌词，减少同名歌曲错配。支持壁纸暂停、切歌、拖动进度和随澜音启动。兼容 LyricBridge。",
   engines: {
@@ -87,7 +87,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:71c30cb298ed2b87ee302803876633d2486599ec7520dcf520e88492eadb6813",
     publicKey: "MCowBQYDK2VwAyEAEpiA+AZJHPWm+0ocZIfSR/c/YTbRPbCjf3MoxSyNasc=",
-    value: "e4FSFb1JLyz25vx2hGSdB6tRJhdzZtBrPe61nlAEjAM68LWtCccILScYD18ZTS1lg7auX1J58FNYmZ80atbpCA=="
+    value: "NWQS4sb4Vsd/7V9wEgAGBuuXoINGx0CO5DVzC5vlVDjclHVuzo4m9GvsIf+J6F+1xqV55neGgYPX6n4KEKS8DQ=="
   }
 };
 // Invisible plugin logic
@@ -4490,11 +4490,92 @@ const __ceru_entry = (() => {
       lines
     };
   }
-  function frame(player, media, control, off) {
+  var STALL_MS = 2200;
+  var JITTER_MS = 300;
+  var SEEK_BACK_MS = 80;
+  var SEEK_AHEAD_MS = 1600;
+  var SLEW_WINDOW_MS = 1800;
+  function createClock() {
+    let key = "", playing = false, anchorMs = 0, anchorAt = 0, rate = 1, lastRawMs = -1, prevDistinctMs = -1, lastDistinctAt = 0;
+    function positionMs(now) {
+      if (!playing) return anchorMs;
+      const cap = lastDistinctAt + STALL_MS;
+      const effectiveNow = now > cap ? cap : now;
+      return anchorMs + Math.max(0, effectiveNow - anchorAt) * rate;
+    }
+    return {
+      observe(player, nextKey, now = performance.now()) {
+        const rawMs = Math.max(0, Number(player.positionMs) || 0);
+        const nextPlaying = player.status === "playing";
+        if (!nextKey || nextKey !== key || lastRawMs < 0) {
+          key = nextKey || "";
+          playing = nextPlaying;
+          anchorMs = rawMs;
+          anchorAt = lastDistinctAt = now;
+          rate = 1;
+          lastRawMs = prevDistinctMs = rawMs;
+          return;
+        }
+        if (!nextPlaying) {
+          if (playing) anchorMs = rawMs !== lastRawMs ? rawMs : positionMs(now);
+          else if (rawMs !== lastRawMs) anchorMs = rawMs;
+          playing = false;
+          anchorAt = lastDistinctAt = now;
+          rate = 1;
+          lastRawMs = prevDistinctMs = rawMs;
+          return;
+        }
+        if (!playing) {
+          if (rawMs !== lastRawMs) anchorMs = rawMs;
+          playing = true;
+          anchorAt = lastDistinctAt = now;
+          rate = 1;
+          lastRawMs = prevDistinctMs = rawMs;
+          return;
+        }
+        if (rawMs === lastRawMs) return;
+        const predicted = positionMs(now);
+        const drift = predicted - rawMs;
+        const seekedBack = rawMs < prevDistinctMs - SEEK_BACK_MS;
+        lastRawMs = prevDistinctMs = rawMs;
+        lastDistinctAt = now;
+        if (seekedBack || drift < -SEEK_BACK_MS || drift > SEEK_AHEAD_MS) {
+          anchorMs = rawMs;
+          anchorAt = now;
+          rate = 1;
+          return;
+        }
+        anchorMs = predicted;
+        anchorAt = now;
+        rate = drift > JITTER_MS ? Math.max(0.75, Math.round((1 - (drift - 150) / SLEW_WINDOW_MS) * 1e3) / 1e3) : drift < 0 ? Math.min(1.15, Math.round((1 - drift / 1e3) * 1e3) / 1e3) : 1;
+      },
+      seek(targetMs, now = performance.now()) {
+        const clamped = Math.max(0, Number(targetMs) || 0);
+        anchorMs = prevDistinctMs = clamped;
+        anchorAt = lastDistinctAt = now;
+        rate = 1;
+      },
+      reset() {
+        key = "";
+        playing = false;
+        lastRawMs = prevDistinctMs = -1;
+        rate = 1;
+      },
+      at(now = performance.now()) {
+        return {
+          positionMs: positionMs(now),
+          rate: playing ? rate : 1,
+          staleMs: playing && lastDistinctAt ? Math.max(0, Math.round(now - lastDistinctAt)) : 0
+        };
+      }
+    };
+  }
+  function frame(player, media, control, off, timing) {
     const track = player.track, meta = track?.metadata || {};
     const dur = (player.durationMs || track?.durationMs || meta.durationMs || 0) / 1e3;
     const raw = Math.max(0, player.positionMs || 0) / 1e3;
-    const pos = Math.min(dur || Infinity, Math.max(0, Math.round(raw * 1e3 + off) / 1e3));
+    const baseMs = Number.isFinite(timing?.positionMs) ? timing.positionMs : raw * 1e3;
+    const pos = Math.min(dur || Infinity, Math.max(0, Math.round(baseMs + off) / 1e3));
     const play = !!(control && track);
     const lyr = media.lyr;
     return {
@@ -4522,11 +4603,11 @@ const __ceru_entry = (() => {
       pos,
       playing: player.status === "playing",
       raw,
-      rate: 1,
+      rate: timing?.rate ?? 1,
       mode: "timeline",
       gapAvg: 0,
       gapMax: 0,
-      stale: 0,
+      stale: timing?.staleMs ?? 0,
       lag: 0,
       off,
       idx: lyr.lines.findLastIndex((l) => l.t <= pos),
@@ -4572,7 +4653,7 @@ function connect(){
  state=f;q('h1').textContent=f.title||'等待澜音播放';q('#artist').textContent=f.artist
  q('h2').textContent=f.lyr.lines[f.idx]?.x||''
  if(f.cover!==null){q('img').hidden=!f.cover;if(f.cover)q('img').src=f.cover}
- range.max=f.dur;if(!drag)range.value=f.raw;range.disabled=!f.capabilities.seek
+ range.max=f.dur;if(!drag)range.value=f.pos;range.disabled=!f.capabilities.seek
  buttons[1].textContent=f.playing?'暂停':'播放'
  buttons.forEach(b=>b.disabled=!f.capabilities[b.dataset.cmd==='toggle'?'play':b.dataset.cmd])
  }}
@@ -4591,7 +4672,7 @@ connect()</script></html>`;
     const granted = async (key) => (await ctx.permissions.query({ key })).status === "granted";
     let prefs = {}, running, media, current, revision = 0, control = false, off = Number(await read("offset")) || 0;
     let error = "", attempt, lastStatus = "", dead = false, busy = false, tickNo = 0, commandBusy = false;
-    const clients = /* @__PURE__ */ new Set();
+    const clients = /* @__PURE__ */ new Set(), clock = createClock();
     function send(ws, value) {
       if (ws.readyState !== 1) return;
       if (ws.bufferedAmount > 2 * 1024 * 1024) {
@@ -4608,14 +4689,17 @@ connect()</script></html>`;
     }
     let sampling;
     async function sample() {
+      const startedAt = performance.now();
       const p = await (sampling ??= ctx.player.getState({ permissionKey: "read" }).finally(() => {
         sampling = void 0;
       }));
+      const now = performance.now();
       const key = keyOf(p.track?.ref);
       if (!media || media.key !== key) {
         media = { key, revision: ++revision, cover: "", lyr: lyric(), retries: 0 };
       }
-      current = frame(p, media, control, off);
+      clock.observe(p, key, (startedAt + now) / 2);
+      current = frame(p, media, control, off, clock.at(now));
       return p;
     }
     async function extras(p) {
@@ -4684,6 +4768,7 @@ connect()</script></html>`;
           } else if (["toggle", "next", "previous", "seek"].includes(d.cmd)) {
             await sample();
             if (clients.has(ws)) ok = await controlPlayer(ctx, d, current);
+            if (ok && d.cmd === "seek") clock.seek(Math.round(d.seconds * 1e3));
           } else if (d.cmd === "retry" && media) {
             media = void 0;
             ok = true;
@@ -4765,6 +4850,7 @@ connect()</script></html>`;
       for (const ws of clients) ws.terminate();
       clients.clear();
       old?.wss.close();
+      clock.reset();
       current = media = void 0;
       await old?.handle.close();
     }
@@ -4811,7 +4897,7 @@ connect()</script></html>`;
           if (slow) await extras(p);
           if (!running || !media) return;
           if (keyOf(p.track?.ref) !== media.key) return;
-          current = frame(p, media, control, off);
+          current = frame(p, media, control, off, clock.at());
           for (const ws of clients) snapshot(ws);
           error = "";
         }
