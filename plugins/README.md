@@ -35,7 +35,7 @@
 | [网易云账号](v3/ceru.netease-account/README.md)   |  1.6.4 | CeruMusic           | 宿主账号菜单登录、推荐、歌单、搜索与播放                      | 未提供                                                                       |
 | [繁体歌词](v3/ceru.traditional-lyrics/README.md)  |  1.1.0 | 澜音                | OpenCC 简繁歌词转换，保留逐字时间轴与罗马音                   | [源码仓库](https://github.com/timeshiftsauce/ceru-plugin-traditional-lyrics) |
 | [私人漫游 V3](v3/chaochao.roam.v3/README.md)      |  0.7.1 | chaochao × DeepSeek | 跨音源推荐、自动续播和曲风探索                                | 未提供                                                                       |
-| [波点音乐](v3/lemon.bodian-account/README.md)     |  2.0.7 | lemon               | 账号、音源、歌单同步与私人推荐                                | 未提供                                                                       |
+| [波点音乐](v3/lemon.bodian-account/README.md)     |  2.1.0 | lemon               | 账号、音源、歌单同步与私人推荐                                | 未提供                                                                       |
 | [澜音伴屏](v3/local.lan-remote/README.md)         | 0.1.39 | 时迁酱              | 局域网遥控、同步歌词、队列与浏览器接力播放                    | [源码仓库](https://github.com/timeshiftsauce/ceru-lan-remote)                |
 | [麻匪壁纸驱动器](v3/local.lyric-bridge/README.md) |  1.0.3 | 时迁酱              | Wallpaper Engine 麻匪壁纸联动，同步封面、进度、歌词与播放控制 | 未提供                                                                       |
 

@@ -2,11 +2,11 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.0.7",
+  version: "2.1.0",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐",
-  homepage: "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/lemon.bodian-account",
+  homepage: "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/lemon.bodian-account",
   dataSchemas: {
     config: 1,
     state: 1
@@ -296,7 +296,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "lcYTb5mXNhj+n2VKpL9sloCQJEZUIGY+2j5WEjQSdWmoSl0PulnM7tR9Y89qxNT6aFwT3kFBKh5lWE3/uva5CQ=="
+    value: "7zFVdinjRvOPi50iZODJwSXmcHpOX187Ka0rGSo2ohw7td4DrcDLNrfIVWQAUWhTzpVCnlnKlcYgbFFbjFpDDQ=="
   }
 };
 // Invisible plugin logic
