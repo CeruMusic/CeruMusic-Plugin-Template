@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "local.lyric-bridge",
   name: "麻匪壁纸驱动器",
-  version: "1.0.2",
+  version: "1.0.3",
   publisher: "时迁酱",
   description: "为 Wallpaper Engine「麻匪 CD光盘磁带四合一 媒体识别」提供第三方联动。无需另开潮汐歌词，直接同步澜音的封面、进度和歌词，减少同名歌曲错配。支持壁纸暂停、切歌、拖动进度和随澜音启动。兼容 LyricBridge。",
   engines: {
@@ -87,7 +87,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:71c30cb298ed2b87ee302803876633d2486599ec7520dcf520e88492eadb6813",
     publicKey: "MCowBQYDK2VwAyEAEpiA+AZJHPWm+0ocZIfSR/c/YTbRPbCjf3MoxSyNasc=",
-    value: "NWQS4sb4Vsd/7V9wEgAGBuuXoINGx0CO5DVzC5vlVDjclHVuzo4m9GvsIf+J6F+1xqV55neGgYPX6n4KEKS8DQ=="
+    value: "AVVqkZNLGtED0asZgpnt7GoZHohJce269+raz1VjavKrCX+JOYO+TtiFv+io0z3tYPW7hGRp1K0W+n2yyIcTCw=="
   }
 };
 // Invisible plugin logic
@@ -596,7 +596,7 @@ var __ceru_component = {
           _createElementVNode(
             "strong",
             null,
-            _toDisplayString(status.value.title || "\u7B49\u5F85\u64AD\u653E") + " " + _toDisplayString(status.value.artist ? " \xB7 " + status.value.artist : ""),
+            _toDisplayString(status.value.title || "\u7B49\u5F85\u64AD\u653E") + _toDisplayString(status.value.artist ? " \xB7 " + status.value.artist : "") + _toDisplayString(status.value.album ? " \u2014 " + status.value.album : ""),
             1
             /* TEXT */
           ),
@@ -700,9 +700,9 @@ var __ceru_component = {
     };
   }
 };
-__ceru_component.__scopeId = "data-v-007aae9e6bf0";
+__ceru_component.__scopeId = "data-v-f8f43b555402";
 var Bridge_default = __ceru_component;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.offset[data-v-007aae9e6bf0] {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n.offset button[data-v-007aae9e6bf0] {\n  color: inherit;\n  background: #8882;\n  border: 0;\n  min-width: 30px;\n  height: 30px;\n  border-radius: 9px;\n  white-space: nowrap;\n}\n.offset button[data-v-007aae9e6bf0]:nth-child(2) {\n  min-width: 72px;\n  font-variant-numeric: tabular-nums;\n}\n.offset button[data-v-007aae9e6bf0]:hover {\n  background: #8884;\n}\n.driver[data-v-007aae9e6bf0] {\n  max-width: 800px;\n  margin: auto;\n  padding: 16px 18px 32px;\n  color: var(--td-text-color-primary, inherit);\n  font-size: 14px;\n  line-height: 1.6;\n}\n.stage[data-v-007aae9e6bf0] {\n  position: relative;\n  overflow: hidden;\n  border-radius: 18px;\n  background:\n    linear-gradient(\n      115deg,\n      #191929,\n      #38304b 67%,\n      #915b52);\n  color: #fff7ec;\n  isolation: isolate;\n}\n.copy[data-v-007aae9e6bf0] {\n  padding: 26px 7%;\n  background:\n    linear-gradient(\n      90deg,\n      #201d32 5%,\n      #211d32b0 53%,\n      transparent);\n}\nsmall[data-v-007aae9e6bf0] {\n  font-size: 10px;\n  letter-spacing: 1.7px;\n  color: #ffd69e;\n}\nh2[data-v-007aae9e6bf0] {\n  font-size: clamp(22px, 3vw, 29px);\n  line-height: 1.3;\n  margin: 10px 0 4px;\n  letter-spacing: 0.5px;\n}\np[data-v-007aae9e6bf0] {\n  margin: 3px 0 0;\n  font-size: 13px;\n  opacity: 0.72;\n}\n.signal[data-v-007aae9e6bf0] {\n  margin-top: 22px;\n  font-size: 12px;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n}\n.signal i[data-v-007aae9e6bf0] {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: #bcb6c0;\n}\n.signal .lit[data-v-007aae9e6bf0] {\n  background: #94ebbf;\n  box-shadow: 0 0 10px #70dba7;\n}\n.record[data-v-007aae9e6bf0],\n.record i[data-v-007aae9e6bf0],\n.record[data-v-007aae9e6bf0]:after {\n  position: absolute;\n  border-radius: 50%;\n}\n.record[data-v-007aae9e6bf0] {\n  width: 260px;\n  height: 260px;\n  top: calc(50% - 130px);\n  right: -42px;\n  z-index: -1;\n  background:\n    repeating-radial-gradient(#0000 0 2px, #ffffff17 2px 3px),\n    conic-gradient(\n      #16131c,\n      #625663,\n      #18151f 24%,\n      #100f17 51%,\n      #857070,\n      #171520 76%,\n      #16131c);\n  box-shadow: 0 8px 35px #160d20a0;\n  border: 3px solid #181722;\n}\n.record i[data-v-007aae9e6bf0] {\n  inset: 33%;\n  background:\n    linear-gradient(\n      40deg,\n      #dc7758,\n      #ffe8a8);\n  box-shadow: 0 0 0 5px #14131d;\n}\n.record[data-v-007aae9e6bf0]:after {\n  content: \"\";\n  inset: 48%;\n  background: #352736;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .spin[data-v-007aae9e6bf0] {\n    animation: rotate-007aae9e6bf0 18s linear infinite;\n  }\n}\n@keyframes rotate-007aae9e6bf0 {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.row[data-v-007aae9e6bf0] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  padding: 18px 4px;\n  border-bottom: 1px solid var(--td-component-stroke, #8883);\n}\nstrong[data-v-007aae9e6bf0] {\n  font-weight: 600;\n}\nbutton[data-v-007aae9e6bf0] {\n  cursor: pointer;\n}\nbutton[role=switch][data-v-007aae9e6bf0] {\n  flex: none;\n  width: 42px;\n  height: 24px;\n  border-radius: 20px;\n  padding: 3px;\n  background: #85859480;\n  border: 0;\n  transition: background 0.2s;\n}\nbutton[role=switch] i[data-v-007aae9e6bf0] {\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: white;\n  box-shadow: 0 1px 4px #0003;\n  border-radius: 50%;\n  transition: transform 0.2s;\n}\nbutton[aria-checked=true][data-v-007aae9e6bf0] {\n  background: var(--td-brand-color, #635ada);\n}\nbutton[aria-checked=true] i[data-v-007aae9e6bf0] {\n  transform: translateX(18px);\n}\nbutton[data-v-007aae9e6bf0]:disabled {\n  opacity: 0.5;\n}\n.now[data-v-007aae9e6bf0],\n.warning[data-v-007aae9e6bf0] {\n  padding: 14px 16px;\n  border-radius: 12px;\n  background: #8472ce16;\n  overflow-wrap: anywhere;\n  margin: 10px 0;\n}\n.now span[data-v-007aae9e6bf0] {\n  float: right;\n  font-size: 12px;\n  opacity: 0.75;\n}\n.now p[data-v-007aae9e6bf0] {\n  white-space: pre-line;\n}\n.warning[data-v-007aae9e6bf0] {\n  background: #e8922120;\n}\n.warning button[data-v-007aae9e6bf0] {\n  background: none;\n  border: none;\n  color: inherit;\n  text-decoration: underline;\n}\nfooter[data-v-007aae9e6bf0] {\n  font-size: 12px;\n  opacity: 0.68;\n  margin: 20px 4px;\n  line-height: 2;\n  user-select: text;\n}\n@media (max-width: 530px) {\n  .record[data-v-007aae9e6bf0] {\n    right: -125px;\n  }\n  .driver[data-v-007aae9e6bf0] {\n    padding: 8px;\n  }\n  .copy[data-v-007aae9e6bf0] {\n    padding: 20px;\n  }\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(Bridge_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.offset[data-v-f8f43b555402] {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n.offset button[data-v-f8f43b555402] {\n  color: inherit;\n  background: #8882;\n  border: 0;\n  min-width: 30px;\n  height: 30px;\n  border-radius: 9px;\n  white-space: nowrap;\n}\n.offset button[data-v-f8f43b555402]:nth-child(2) {\n  min-width: 72px;\n  font-variant-numeric: tabular-nums;\n}\n.offset button[data-v-f8f43b555402]:hover {\n  background: #8884;\n}\n.driver[data-v-f8f43b555402] {\n  max-width: 800px;\n  margin: auto;\n  padding: 16px 18px 32px;\n  color: var(--td-text-color-primary, inherit);\n  font-size: 14px;\n  line-height: 1.6;\n}\n.stage[data-v-f8f43b555402] {\n  position: relative;\n  overflow: hidden;\n  border-radius: 18px;\n  background:\n    linear-gradient(\n      115deg,\n      #191929,\n      #38304b 67%,\n      #915b52);\n  color: #fff7ec;\n  isolation: isolate;\n}\n.copy[data-v-f8f43b555402] {\n  padding: 26px 7%;\n  background:\n    linear-gradient(\n      90deg,\n      #201d32 5%,\n      #211d32b0 53%,\n      transparent);\n}\nsmall[data-v-f8f43b555402] {\n  font-size: 10px;\n  letter-spacing: 1.7px;\n  color: #ffd69e;\n}\nh2[data-v-f8f43b555402] {\n  font-size: clamp(22px, 3vw, 29px);\n  line-height: 1.3;\n  margin: 10px 0 4px;\n  letter-spacing: 0.5px;\n}\np[data-v-f8f43b555402] {\n  margin: 3px 0 0;\n  font-size: 13px;\n  opacity: 0.72;\n}\n.signal[data-v-f8f43b555402] {\n  margin-top: 22px;\n  font-size: 12px;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n}\n.signal i[data-v-f8f43b555402] {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: #bcb6c0;\n}\n.signal .lit[data-v-f8f43b555402] {\n  background: #94ebbf;\n  box-shadow: 0 0 10px #70dba7;\n}\n.record[data-v-f8f43b555402],\n.record i[data-v-f8f43b555402],\n.record[data-v-f8f43b555402]:after {\n  position: absolute;\n  border-radius: 50%;\n}\n.record[data-v-f8f43b555402] {\n  width: 260px;\n  height: 260px;\n  top: calc(50% - 130px);\n  right: -42px;\n  z-index: -1;\n  background:\n    repeating-radial-gradient(#0000 0 2px, #ffffff17 2px 3px),\n    conic-gradient(\n      #16131c,\n      #625663,\n      #18151f 24%,\n      #100f17 51%,\n      #857070,\n      #171520 76%,\n      #16131c);\n  box-shadow: 0 8px 35px #160d20a0;\n  border: 3px solid #181722;\n}\n.record i[data-v-f8f43b555402] {\n  inset: 33%;\n  background:\n    linear-gradient(\n      40deg,\n      #dc7758,\n      #ffe8a8);\n  box-shadow: 0 0 0 5px #14131d;\n}\n.record[data-v-f8f43b555402]:after {\n  content: \"\";\n  inset: 48%;\n  background: #352736;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .spin[data-v-f8f43b555402] {\n    animation: rotate-f8f43b555402 18s linear infinite;\n  }\n}\n@keyframes rotate-f8f43b555402 {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.row[data-v-f8f43b555402] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  padding: 18px 4px;\n  border-bottom: 1px solid var(--td-component-stroke, #8883);\n}\nstrong[data-v-f8f43b555402] {\n  font-weight: 600;\n}\nbutton[data-v-f8f43b555402] {\n  cursor: pointer;\n}\nbutton[role=switch][data-v-f8f43b555402] {\n  flex: none;\n  width: 42px;\n  height: 24px;\n  border-radius: 20px;\n  padding: 3px;\n  background: #85859480;\n  border: 0;\n  transition: background 0.2s;\n}\nbutton[role=switch] i[data-v-f8f43b555402] {\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: white;\n  box-shadow: 0 1px 4px #0003;\n  border-radius: 50%;\n  transition: transform 0.2s;\n}\nbutton[aria-checked=true][data-v-f8f43b555402] {\n  background: var(--td-brand-color, #635ada);\n}\nbutton[aria-checked=true] i[data-v-f8f43b555402] {\n  transform: translateX(18px);\n}\nbutton[data-v-f8f43b555402]:disabled {\n  opacity: 0.5;\n}\n.now[data-v-f8f43b555402],\n.warning[data-v-f8f43b555402] {\n  padding: 14px 16px;\n  border-radius: 12px;\n  background: #8472ce16;\n  overflow-wrap: anywhere;\n  margin: 10px 0;\n}\n.now span[data-v-f8f43b555402] {\n  float: right;\n  font-size: 12px;\n  opacity: 0.75;\n}\n.now p[data-v-f8f43b555402] {\n  white-space: pre-line;\n}\n.warning[data-v-f8f43b555402] {\n  background: #e8922120;\n}\n.warning button[data-v-f8f43b555402] {\n  background: none;\n  border: none;\n  color: inherit;\n  text-decoration: underline;\n}\nfooter[data-v-f8f43b555402] {\n  font-size: 12px;\n  opacity: 0.68;\n  margin: 20px 4px;\n  line-height: 2;\n  user-select: text;\n}\n@media (max-width: 530px) {\n  .record[data-v-f8f43b555402] {\n    right: -125px;\n  }\n  .driver[data-v-f8f43b555402] {\n    padding: 8px;\n  }\n  .copy[data-v-f8f43b555402] {\n    padding: 20px;\n  }\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(Bridge_default,bridge);};};
 
 const surfaces = {
 "bridge": ViewBridgeSurface
@@ -4578,6 +4578,9 @@ const __ceru_entry = (() => {
     const pos = Math.min(dur || Infinity, Math.max(0, Math.round(baseMs + off) / 1e3));
     const play = !!(control && track);
     const lyr = media.lyr;
+    const rawAlbum = (typeof meta.album === "string" ? meta.album : meta.album?.title || "").trim();
+    const albumInfo = media.albumInfo || null;
+    const artistInfo = media.artistInfo || null;
     return {
       t: performance.now() / 1e3,
       key: media.key,
@@ -4593,9 +4596,9 @@ const __ceru_entry = (() => {
       playerName: "澜音",
       title: track?.title || "",
       artist: meta.artists?.join?.(" / ") || track?.subtitle || "",
-      album: typeof meta.album === "string" ? meta.album : meta.album?.title || "",
-      albumInfo: null,
-      artistInfo: null,
+      album: rawAlbum || albumInfo?.title || "",
+      albumInfo,
+      artistInfo,
       cover: media.cover,
       capabilities: { play, seek: play && dur > 0, previous: play, next: play },
       dur,
@@ -4633,6 +4636,563 @@ const __ceru_entry = (() => {
     return true;
   }
 
+  // src/catalog.js
+  var ALBUM_CACHE_MAX = 128;
+  var ARTIST_CACHE_MAX = 64;
+  var ARTIST_TTL_MS = 6 * 3600 * 1e3;
+  var normText = (s) => String(s || "").toLowerCase().replace(/[\p{P}\p{S}\s]/gu, "");
+  var clip = (s, max = 300) => String(s || "").trim().slice(0, max);
+  var positiveNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  var isDigits = (s) => /^[1-9]\d*$/.test(String(s || ""));
+  var isMid = (s) => {
+    const v = String(s || "");
+    return v !== "0" && /^[0-9A-Za-z]{6,36}$/.test(v);
+  };
+  function artistMatches(a, b) {
+    const na = normText(a), nb = normText(b);
+    return na.length > 0 && nb.length > 0 && (na === nb || na.includes(nb) || nb.includes(na));
+  }
+  function trackMatches(track, title, artist) {
+    if (normText(track?.title) !== normText(title)) return false;
+    return !normText(track?.artist) || !normText(artist) || artistMatches(track.artist, artist);
+  }
+  function matchesAlbum(info, title, artist, expectedAlbum) {
+    if (!info || !Array.isArray(info.tracks) || !info.tracks.length) return false;
+    if (expectedAlbum && normText(info.title) !== normText(expectedAlbum)) return false;
+    if (!title) return true;
+    return info.tracks.some((t) => trackMatches(t, title, artist));
+  }
+  function durationDelta(info, title, artist, durSec) {
+    if (!(durSec > 0) || !info?.tracks?.length) return 0;
+    const hit = info.tracks.find((t) => trackMatches(t, title, artist) && t.duration > 0);
+    return hit ? Math.abs(hit.duration - durSec) : 999;
+  }
+  function uniqueTracks(list) {
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const item of list) {
+      const t = clip(item?.title);
+      const key = normText(t);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        number: out.length + 1,
+        title: t,
+        artist: clip(item?.artist),
+        duration: Math.round(positiveNum(item?.duration) * 1e3) / 1e3
+      });
+    }
+    return out;
+  }
+  function wyArtists(obj) {
+    const arr = Array.isArray(obj?.artists) ? obj.artists : Array.isArray(obj?.ar) ? obj.ar : [];
+    return arr.map((x) => clip(x?.name)).filter(Boolean).join(" / ");
+  }
+  function parseWyAlbum(root, fallbackTitle = "", fallbackArtist = "", trackTitle = "") {
+    const meta = root?.album && typeof root.album === "object" ? root.album : {};
+    const rawSongs = Array.isArray(root?.songs) ? root.songs : Array.isArray(meta.songs) ? meta.songs : null;
+    if (!rawSongs?.length) return null;
+    const title = clip(meta.name) || clip(fallbackTitle);
+    if (!title) return null;
+    const artist = wyArtists(meta) || clip(meta.artist?.name) || clip(fallbackArtist);
+    const tracks = rawSongs.slice(0, 100).map((s, i) => ({
+      number: i + 1,
+      title: clip(s?.name),
+      artist: wyArtists(s),
+      duration: Math.round(Math.max(positiveNum(s?.duration), positiveNum(s?.dt)) / 1e3 * 1e3) / 1e3
+    }));
+    const matched = trackTitle && rawSongs.find((s) => normText(s?.name) === normText(trackTitle));
+    const trackAr = matched?.artists?.[0] || matched?.ar?.[0];
+    const albumAr = meta.artists?.[0] || meta.artist;
+    const primary = clip(fallbackArtist.split(/[/、;；&]|\s+feat\.?\s+/i)[0]);
+    const artistId = positiveNum(trackAr?.id) || (albumAr && (!primary || artistMatches(albumAr.name, primary)) ? positiveNum(albumAr.id) : 0);
+    return {
+      info: { title, artist, source: "网易云音乐", tracks },
+      artistId
+    };
+  }
+  function parseTxAlbum(data, fallbackTitle = "", fallbackArtist = "", trackTitle = "") {
+    const list = Array.isArray(data?.list) ? data.list : null;
+    if (!list?.length) return null;
+    const title = clip(data?.name) || clip(fallbackTitle);
+    if (!title) return null;
+    const artist = clip(data?.singername) || clip(fallbackArtist);
+    const tracks = list.slice(0, 100).map((s, i) => ({
+      number: i + 1,
+      title: clip(s?.songname || s?.name),
+      artist: Array.isArray(s?.singer) ? s.singer.map((x) => clip(x?.name)).filter(Boolean).join(" / ") : artist,
+      duration: positiveNum(s?.interval)
+    }));
+    const matched = trackTitle && list.find((s) => normText(s?.songname || s?.name) === normText(trackTitle));
+    const primary = clip(fallbackArtist.split(/[/、;；&]|\s+feat\.?\s+/i)[0]);
+    const singerMid = clip(
+      matched?.singer?.[0]?.mid || (!primary || artistMatches(data?.singername, primary) ? data?.singermid : ""),
+      64
+    );
+    return {
+      info: { title, artist, source: "QQ 音乐", tracks },
+      singerMid
+    };
+  }
+  function createCatalog(ctx, permissionKey = "cover") {
+    const albumCache = /* @__PURE__ */ new Map();
+    const artistCache = /* @__PURE__ */ new Map();
+    function rememberAlbum(key, value) {
+      if (!key || !value) return;
+      if (albumCache.size >= ALBUM_CACHE_MAX) albumCache.clear();
+      albumCache.set(key, value);
+    }
+    function rememberArtist(key, value) {
+      if (!key || !value) return;
+      if (artistCache.size >= ARTIST_CACHE_MAX) artistCache.clear();
+      artistCache.set(key, { info: value, at: Date.now() });
+    }
+    async function requestJson(url, opts = {}) {
+      const res = await ctx.http.request({
+        url,
+        method: opts.method || "GET",
+        headers: opts.headers,
+        body: opts.body,
+        permissionKey,
+        timeoutMs: opts.timeoutMs || 8e3
+      });
+      if (res.status < 200 || res.status >= 300) throw Error("HTTP " + res.status);
+      const data = typeof res.body === "string" ? JSON.parse(res.body) : res.body;
+      if (!data || typeof data !== "object") throw Error("Invalid JSON");
+      return data;
+    }
+    async function wyGet(url) {
+      const data = await requestJson(url, {
+        headers: { "User-Agent": "TidalRoom/2.0", Referer: "https://music.163.com/" }
+      });
+      if (typeof data.code === "number" && data.code !== 200) throw Error("wy code " + data.code);
+      return data;
+    }
+    async function txGet(url) {
+      const data = await requestJson(url, {
+        headers: { Referer: "https://y.qq.com/" }
+      });
+      if (typeof data.code === "number" && data.code !== 0) throw Error("tx code " + data.code);
+      return data;
+    }
+    async function txMusicu(payload) {
+      const data = await requestJson("https://u.y.qq.com/cgi-bin/musicu.fcg", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Referer: "https://y.qq.com/" },
+        body: JSON.stringify(payload)
+      });
+      if (typeof data.code === "number" && data.code !== 0) throw Error("tx musicu " + data.code);
+      return data;
+    }
+    async function wyAlbumById(id, fallbackTitle = "", fallbackArtist = "", trackTitle = "") {
+      const cacheKey = "wy:id:" + id;
+      if (albumCache.has(cacheKey)) return { info: albumCache.get(cacheKey), artistId: 0 };
+      const detail = await wyGet("https://music.163.com/api/v1/album/" + id);
+      const parsed = parseWyAlbum(detail, fallbackTitle, fallbackArtist, trackTitle);
+      if (parsed?.info) rememberAlbum(cacheKey, parsed.info);
+      return parsed;
+    }
+    async function txAlbumByKey(param, value, fallbackTitle = "", fallbackArtist = "", trackTitle = "") {
+      const cacheKey = `tx:${param}:${value}`;
+      if (albumCache.has(cacheKey)) return { info: albumCache.get(cacheKey), singerMid: "" };
+      const detail = await txGet(
+        `https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?${param}=${encodeURIComponent(value)}&format=json&inCharset=utf8&outCharset=utf-8`
+      );
+      const parsed = parseTxAlbum(detail?.data, fallbackTitle, fallbackArtist, trackTitle);
+      if (parsed?.info) rememberAlbum(cacheKey, parsed.info);
+      return parsed;
+    }
+    async function resolveExactByProvider(providerId, songId, albumId, album, artist, title) {
+      if (providerId === "wy") {
+        if (isDigits(albumId)) {
+          const res = await wyAlbumById(albumId, album, artist, title);
+          if (res?.info) return { albumInfo: res.info, wyArtistId: res.artistId };
+        }
+        if (isDigits(songId)) {
+          const detail = await wyGet(
+            `https://music.163.com/api/song/detail/?ids=%5B${encodeURIComponent(songId)}%5D`
+          );
+          const song = detail?.songs?.[0];
+          const exactAlbumId = song?.album?.id || song?.al?.id;
+          const exactArtistId = positiveNum(song?.artists?.[0]?.id || song?.ar?.[0]?.id);
+          if (isDigits(exactAlbumId)) {
+            const res = await wyAlbumById(
+              String(exactAlbumId),
+              song?.album?.name || song?.al?.name || album,
+              artist,
+              title
+            );
+            if (res?.info)
+              return { albumInfo: res.info, wyArtistId: exactArtistId || res.artistId };
+          }
+        }
+      } else if (providerId === "tx") {
+        if (isDigits(albumId)) {
+          const res = await txAlbumByKey("albumid", albumId, album, artist, title);
+          if (res?.info) return { albumInfo: res.info, txSingerMid: res.singerMid };
+        } else if (isMid(albumId)) {
+          const res = await txAlbumByKey("albummid", albumId, album, artist, title);
+          if (res?.info) return { albumInfo: res.info, txSingerMid: res.singerMid };
+        }
+        if (isMid(songId)) {
+          const param = isDigits(songId) ? { song_id: Number(songId) } : { song_mid: songId };
+          const detail = await txMusicu({
+            songinfo: {
+              method: "get_song_detail_yqq",
+              module: "music.pf_song_detail_svr",
+              param
+            }
+          });
+          const ti = detail?.songinfo?.data?.track_info;
+          const mid = ti?.album?.mid;
+          const id = ti?.album?.id;
+          const singerMid = clip(ti?.singer?.[0]?.mid, 64);
+          if (isMid(mid)) {
+            const res = await txAlbumByKey("albummid", mid, ti?.album?.name || album, artist, title);
+            if (res?.info)
+              return { albumInfo: res.info, txSingerMid: singerMid || res.singerMid };
+          } else if (isDigits(id)) {
+            const res = await txAlbumByKey(
+              "albumid",
+              String(id),
+              ti?.album?.name || album,
+              artist,
+              title
+            );
+            if (res?.info)
+              return { albumInfo: res.info, txSingerMid: singerMid || res.singerMid };
+          }
+        }
+      }
+      return null;
+    }
+    async function searchWyAlbum(title, artist, album, durSec) {
+      const search = await wyGet(
+        "https://music.163.com/api/search/get?s=" + encodeURIComponent(album + " " + artist) + "&type=10&limit=8"
+      );
+      const albums = search?.result?.albums;
+      let best = null, bestDelta = Infinity;
+      if (Array.isArray(albums)) {
+        for (const candidate of albums.slice(0, 8)) {
+          const name = clip(candidate?.name);
+          if (normText(name) !== normText(album)) continue;
+          const id = positiveNum(candidate?.id);
+          if (!id) continue;
+          const singer = wyArtists(candidate) || clip(candidate?.artist?.name);
+          const parsed = await wyAlbumById(String(Math.trunc(id)), name, singer, title);
+          if (!parsed?.info || !matchesAlbum(parsed.info, title, artist, album)) continue;
+          const delta = durationDelta(parsed.info, title, artist, durSec);
+          if (delta < bestDelta) {
+            best = parsed;
+            bestDelta = delta;
+            if (delta <= 3) break;
+          }
+        }
+      }
+      if (best) return { albumInfo: best.info, wyArtistId: best.artistId };
+      return searchWyBySong(title, artist, album, durSec);
+    }
+    async function searchWyBySong(title, artist, expectedAlbum, durSec) {
+      if (!title || !artist) return null;
+      const search = await wyGet(
+        "https://music.163.com/api/search/get?s=" + encodeURIComponent(title + " " + artist) + "&type=1&limit=10"
+      );
+      const songs = search?.result?.songs;
+      if (!Array.isArray(songs)) return null;
+      for (const song of songs.slice(0, 10)) {
+        if (normText(song?.name) !== normText(title)) continue;
+        const credit = wyArtists(song);
+        if (!artistMatches(credit, artist)) continue;
+        const songDur = Math.max(positiveNum(song?.duration), positiveNum(song?.dt)) / 1e3;
+        if (!expectedAlbum && durSec > 0 && songDur > 0 && Math.abs(songDur - durSec) > 4) continue;
+        const release = song?.album || song?.al;
+        const name = clip(release?.name);
+        const id = positiveNum(release?.id);
+        if (!id || !name) continue;
+        if (expectedAlbum && normText(name) !== normText(expectedAlbum)) continue;
+        const parsed = await wyAlbumById(String(Math.trunc(id)), name, credit, title);
+        if (parsed?.info && matchesAlbum(parsed.info, title, artist, expectedAlbum || name)) {
+          const arId = positiveNum(song?.artists?.[0]?.id || song?.ar?.[0]?.id) || parsed.artistId;
+          return { albumInfo: parsed.info, wyArtistId: arId };
+        }
+      }
+      return null;
+    }
+    async function searchItunesAlbum(title, artist, expectedAlbum, durSec) {
+      if (!title || !artist) return null;
+      if (expectedAlbum) {
+        const search2 = await requestJson(
+          "https://itunes.apple.com/search?entity=album&limit=8&term=" + encodeURIComponent(expectedAlbum + " " + artist)
+        );
+        const results2 = Array.isArray(search2?.results) ? search2.results : [];
+        for (const candidate of results2.slice(0, 8)) {
+          const name = clip(candidate?.collectionName);
+          if (normText(name) !== normText(expectedAlbum)) continue;
+          const id = positiveNum(candidate?.collectionId);
+          if (!id) continue;
+          const detail = await requestJson(
+            "https://itunes.apple.com/lookup?entity=song&id=" + Math.trunc(id)
+          );
+          const items = Array.isArray(detail?.results) ? detail.results : [];
+          const tracks = items.filter((s) => s?.wrapperType === "track").slice(0, 100).map((s, i) => ({
+            number: Math.trunc(positiveNum(s?.trackNumber)) || i + 1,
+            title: clip(s?.trackName),
+            artist: clip(s?.artistName),
+            duration: Math.round(positiveNum(s?.trackTimeMillis) / 1e3 * 1e3) / 1e3
+          }));
+          const info = {
+            title: name,
+            artist: clip(candidate?.artistName),
+            source: "Apple Music",
+            tracks
+          };
+          if (matchesAlbum(info, title, artist, expectedAlbum)) return { albumInfo: info };
+        }
+        return null;
+      }
+      const search = await requestJson(
+        "https://itunes.apple.com/search?entity=song&limit=8&term=" + encodeURIComponent(title + " " + artist)
+      );
+      const results = Array.isArray(search?.results) ? search.results : [];
+      for (const song of results.slice(0, 8)) {
+        if (normText(song?.trackName) !== normText(title)) continue;
+        if (!artistMatches(song?.artistName, artist)) continue;
+        const songDur = positiveNum(song?.trackTimeMillis) / 1e3;
+        if (durSec > 0 && songDur > 0 && Math.abs(songDur - durSec) > 4) continue;
+        const id = positiveNum(song?.collectionId);
+        const name = clip(song?.collectionName);
+        if (!id || !name) continue;
+        const detail = await requestJson(
+          "https://itunes.apple.com/lookup?entity=song&id=" + Math.trunc(id)
+        );
+        const items = Array.isArray(detail?.results) ? detail.results : [];
+        const tracks = items.filter((s) => s?.wrapperType === "track").slice(0, 100).map((s, i) => ({
+          number: Math.trunc(positiveNum(s?.trackNumber)) || i + 1,
+          title: clip(s?.trackName),
+          artist: clip(s?.artistName),
+          duration: Math.round(positiveNum(s?.trackTimeMillis) / 1e3 * 1e3) / 1e3
+        }));
+        const info = {
+          title: name,
+          artist: clip(items[0]?.artistName || song?.artistName),
+          source: "Apple Music",
+          tracks
+        };
+        if (matchesAlbum(info, title, artist, name)) return { albumInfo: info };
+      }
+      return null;
+    }
+    async function resolveAlbum(track) {
+      const providerId = String(track?.ref?.providerId || "");
+      const songId = String(track?.ref?.id ?? "");
+      const meta = track?.metadata || {};
+      const albumId = typeof meta.album === "object" && meta.album ? String(meta.album.id ?? "") : "";
+      const album = clip(typeof meta.album === "string" ? meta.album : meta.album?.title || "");
+      const title = clip(track?.title);
+      const artist = clip(meta.artists?.join?.(" / ") || track?.subtitle || "");
+      const durSec = Math.max(0, (Number(meta.durationMs || track?.durationMs) || 0) / 1e3);
+      let networkError = false;
+      try {
+        const exact = await resolveExactByProvider(providerId, songId, albumId, album, artist, title);
+        if (exact?.albumInfo) return { ...exact, transientError: false };
+      } catch {
+        networkError = true;
+      }
+      if (!title || !artist) return { albumInfo: null, transientError: networkError };
+      const cacheKey = album ? `q:${normText(artist)}|${normText(album)}` : `s:${normText(artist)}|${normText(title)}|${Math.round(durSec)}`;
+      if (albumCache.has(cacheKey)) {
+        const cached = albumCache.get(cacheKey);
+        if (matchesAlbum(cached, title, artist, album))
+          return { albumInfo: cached, transientError: false };
+      }
+      for (const fn of [
+        () => album ? searchWyAlbum(title, artist, album, durSec) : searchWyBySong(title, artist, "", durSec),
+        () => searchItunesAlbum(title, artist, album, durSec)
+      ]) {
+        try {
+          const found = await fn();
+          if (found?.albumInfo) {
+            rememberAlbum(cacheKey, found.albumInfo);
+            return { ...found, transientError: false };
+          }
+        } catch {
+          networkError = true;
+        }
+      }
+      return { albumInfo: null, transientError: networkError };
+    }
+    async function wyArtistById(credit, id, fallbackName = "") {
+      const raw = [];
+      const ids = /* @__PURE__ */ new Set();
+      let more = true;
+      let artistName = "";
+      for (let offset = 0; offset < 300 && more; offset += 100) {
+        const page = await wyGet(
+          `https://music.163.com/api/v1/artist/songs?id=${Math.trunc(id)}&order=hot&limit=100&offset=${offset}`
+        );
+        const songs = page?.songs;
+        if (!Array.isArray(songs) || !songs.length) break;
+        let added = 0;
+        for (const song of songs) {
+          const songId = positiveNum(song?.id);
+          if (!songId || ids.has(songId)) continue;
+          ids.add(songId);
+          const performers = Array.isArray(song?.artists) ? song.artists : Array.isArray(song?.ar) ? song.ar : [];
+          const self = performers.find((a) => positiveNum(a?.id) === id);
+          if (performers.length && !self) continue;
+          if (!artistName && self?.name) artistName = clip(self.name);
+          raw.push({
+            title: song?.name,
+            artist: artistName || clip(fallbackName) || credit,
+            duration: Math.max(positiveNum(song?.duration), positiveNum(song?.dt)) / 1e3
+          });
+          added++;
+        }
+        more = page?.more === true;
+        if (!added) break;
+      }
+      const tracks = uniqueTracks(raw);
+      if (!tracks.length) return null;
+      return {
+        artist: credit,
+        name: artistName || clip(fallbackName) || credit,
+        source: "NETEASE MUSIC",
+        complete: !more,
+        tracks
+      };
+    }
+    async function txArtistByMid(credit, singerMid, fallbackName = "") {
+      const data = await txMusicu({
+        singerSongList: {
+          method: "GetSingerSongList",
+          module: "musichall.song_list_server",
+          param: { singerMid, begin: 0, num: 100, order: 1 }
+        }
+      });
+      const res = data?.singerSongList?.data;
+      const list = Array.isArray(res?.songList) ? res.songList : [];
+      if (!list.length) return null;
+      let singerName = clip(fallbackName);
+      const raw = list.map((entry) => {
+        const s = entry?.songInfo || entry;
+        if (!singerName) {
+          const hit = Array.isArray(s?.singer) ? s.singer.find((x) => x?.mid === singerMid) || s.singer[0] : null;
+          if (hit?.name) singerName = clip(hit.name);
+        }
+        return {
+          title: s?.name || s?.title,
+          artist: singerName || credit,
+          duration: positiveNum(s?.interval)
+        };
+      });
+      const tracks = uniqueTracks(raw);
+      if (!tracks.length) return null;
+      const total = positiveNum(res?.totalNum);
+      return {
+        artist: credit,
+        name: singerName || credit,
+        source: "QQ MUSIC",
+        complete: total > 0 ? list.length >= total : true,
+        tracks
+      };
+    }
+    async function searchWyArtist(credit, name) {
+      const search = await wyGet(
+        "https://music.163.com/api/search/get?s=" + encodeURIComponent(name) + "&type=100&limit=8"
+      );
+      const artists = Array.isArray(search?.result?.artists) ? search.result.artists : [];
+      for (const item of artists) {
+        if (normText(item?.name) !== normText(name)) continue;
+        const id = positiveNum(item?.id);
+        if (!id) continue;
+        const info = await wyArtistById(credit, Math.trunc(id), item?.name);
+        if (info?.tracks?.length) return info;
+      }
+      return null;
+    }
+    async function searchItunesArtist(credit, name) {
+      const search = await requestJson(
+        "https://itunes.apple.com/search?entity=musicArtist&limit=8&term=" + encodeURIComponent(name)
+      );
+      const artists = Array.isArray(search?.results) ? search.results : [];
+      for (const item of artists) {
+        if (normText(item?.artistName) !== normText(name)) continue;
+        const id = positiveNum(item?.artistId);
+        if (!id) continue;
+        const detail = await requestJson(
+          `https://itunes.apple.com/lookup?id=${Math.trunc(id)}&entity=song&limit=200`
+        );
+        const songs = Array.isArray(detail?.results) ? detail.results : [];
+        const tracks = uniqueTracks(
+          songs.filter((s) => s?.kind === "song" && positiveNum(s?.artistId) === id).map((s) => ({
+            title: s?.trackName,
+            artist: s?.artistName,
+            duration: positiveNum(s?.trackTimeMillis) / 1e3
+          }))
+        );
+        if (tracks.length) {
+          return {
+            artist: credit,
+            name: clip(item?.artistName),
+            source: "APPLE MUSIC",
+            complete: false,
+            tracks
+          };
+        }
+      }
+      return null;
+    }
+    async function resolveArtist(track, hints = {}) {
+      const meta = track?.metadata || {};
+      const credit = clip(meta.artists?.join?.(" / ") || track?.subtitle || "");
+      const key = normText(credit);
+      if (!key) return null;
+      const cached = artistCache.get(key);
+      if (cached && Date.now() - cached.at < ARTIST_TTL_MS) {
+        return { ...cached.info, artist: credit };
+      }
+      const primary = clip(credit.split(/[/、;；&]|\s+feat\.?\s+/i)[0]);
+      const names = [...new Set([credit, primary].filter(Boolean))];
+      if (hints.wyArtistId > 0) {
+        try {
+          const info = await wyArtistById(credit, hints.wyArtistId, primary || credit);
+          if (info) {
+            rememberArtist(key, info);
+            return info;
+          }
+        } catch {
+        }
+      }
+      if (hints.txSingerMid) {
+        try {
+          const info = await txArtistByMid(credit, hints.txSingerMid, primary || credit);
+          if (info) {
+            rememberArtist(key, info);
+            return info;
+          }
+        } catch {
+        }
+      }
+      for (const name of names) {
+        for (const fn of [() => searchWyArtist(credit, name), () => searchItunesArtist(credit, name)]) {
+          try {
+            const info = await fn();
+            if (info?.tracks?.length) {
+              rememberArtist(key, info);
+              return info;
+            }
+          } catch {
+          }
+        }
+      }
+      return null;
+    }
+    return { resolveAlbum, resolveArtist };
+  }
+
   // src/preview.js
   var preview = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>麻匪壁纸驱动器 · 联动预览</title>
@@ -4650,7 +5210,7 @@ function connect(){
  ws.onclose=()=>{q('h1').textContent='连接已断开';buttons.forEach(b=>b.disabled=true);range.disabled=true;setTimeout(connect,1800)}
  ws.onmessage=e=>{
  const f=JSON.parse(e.data);if(!f.lyr)return
- state=f;q('h1').textContent=f.title||'等待澜音播放';q('#artist').textContent=f.artist
+ state=f;q('h1').textContent=f.title||'等待澜音播放';q('#artist').textContent=[f.artist,f.album].filter(Boolean).join(' · ')
  q('h2').textContent=f.lyr.lines[f.idx]?.x||''
  if(f.cover!==null){q('img').hidden=!f.cover;if(f.cover)q('img').src=f.cover}
  range.max=f.dur;if(!drag)range.value=f.pos;range.disabled=!f.capabilities.seek
@@ -4672,7 +5232,7 @@ connect()</script></html>`;
     const granted = async (key) => (await ctx.permissions.query({ key })).status === "granted";
     let prefs = {}, running, media, current, revision = 0, control = false, off = Number(await read("offset")) || 0;
     let error = "", attempt, lastStatus = "", dead = false, busy = false, tickNo = 0, commandBusy = false;
-    const clients = /* @__PURE__ */ new Set(), clock = createClock();
+    const clients = /* @__PURE__ */ new Set(), clock = createClock(), catalog = createCatalog(ctx, "cover");
     function send(ws, value) {
       if (ws.readyState !== 1) return;
       if (ws.bufferedAmount > 2 * 1024 * 1024) {
@@ -4696,7 +5256,16 @@ connect()</script></html>`;
       const now = performance.now();
       const key = keyOf(p.track?.ref);
       if (!media || media.key !== key) {
-        media = { key, revision: ++revision, cover: "", lyr: lyric(), retries: 0 };
+        media = {
+          key,
+          revision: ++revision,
+          cover: "",
+          lyr: lyric(),
+          retries: 0,
+          albumInfo: null,
+          artistInfo: null,
+          catalogTries: 0
+        };
       }
       clock.observe(p, key, (startedAt + now) / 2);
       current = frame(p, media, control, off, clock.at(now));
@@ -4729,6 +5298,24 @@ connect()</script></html>`;
         if (art?.session === prefs.session && keyOf(art.track) === m.key) m.cover = art.data;
         else if (/^data:image\/(png|jpeg|webp);base64,/.test(url) && url.length < 95e4)
           m.cover = url;
+      }
+      if (ctx.http?.request && !m.catalogDone && !m.catalogPending && m.catalogTries < 3 && Date.now() >= (m.catalogNextAt || 0) && p.track?.title && await granted("cover")) {
+        m.catalogPending = true;
+        m.catalogTries++;
+        void (async () => {
+          const albumRes = await catalog.resolveAlbum(p.track);
+          if (m !== media) return;
+          if (albumRes?.albumInfo) m.albumInfo = albumRes.albumInfo;
+          const artistInfo = await catalog.resolveArtist(p.track, albumRes || {});
+          if (m !== media) return;
+          if (artistInfo) m.artistInfo = artistInfo;
+          if (!albumRes?.transientError || m.albumInfo) m.catalogDone = true;
+          else m.catalogNextAt = Date.now() + 1e4;
+        })().catch(() => {
+          if (m === media) m.catalogNextAt = Date.now() + 1e4;
+        }).finally(() => {
+          m.catalogPending = false;
+        });
       }
     }
     function updateLyrics(m, doc) {
@@ -4911,6 +5498,7 @@ connect()</script></html>`;
           error,
           title: current?.title || "",
           artist: current?.artist || "",
+          album: current?.album || "",
           count: current?.lyr.n || 0,
           line: current?.lyr.lines[current.idx]?.x || "",
           playing: !!current?.playing,

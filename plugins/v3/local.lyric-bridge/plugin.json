@@ -6,7 +6,7 @@
     "name": "play-circle",
     "hue": 26
   },
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "为 Wallpaper Engine「麻匪 CD光盘磁带四合一 媒体识别」提供第三方联动。无需另开潮汐歌词，直接同步澜音的封面、进度和歌词，减少同名歌曲错配。支持壁纸暂停、切歌、拖动进度和随澜音启动。兼容 LyricBridge。",
   "author": "时迁酱",
   "license": "MIT",
