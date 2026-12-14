@@ -56,6 +56,24 @@
       "sha256": "b1643b0a97393d0a3de2405da902f0a681e29897ee90dd1e6f09eb536b437c34"
     },
     {
+      "id": "lemon.bodian-account",
+      "name": "波点音乐",
+      "icon": {
+        "type": "preset",
+        "name": "music",
+        "hue": 141
+      },
+      "version": "2.0.7",
+      "description": "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐",
+      "author": "lemon",
+      "license": "MIT",
+      "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/lemon.bodian-account",
+      "entry": "plugin.js",
+      "apiVersion": 3,
+      "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/lemon.bodian-account/plugin.js",
+      "sha256": "c9d36a83368272bfc92ec87d78c4e69e502161d0f08f0699a1b9bfe56884cc18"
+    },
+    {
       "id": "local.lan-remote",
       "name": "澜音伴屏",
       "icon": {

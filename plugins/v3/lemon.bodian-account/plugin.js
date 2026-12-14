@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.0.6",
+  version: "2.0.7",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐",
@@ -2904,21 +2904,45 @@ const __ceru_entry = (() => {
         throw makeError("NOT_FOUND", "本地没有「我的喜欢」歌单；请先在歌单页创建它再同步");
       });
     }
+    var FAVORITES_PAGE_SIZE = 100;
+    var FAVORITES_PAGE_MAX = 50;
     function fetchAllBodianLiked(operation) {
-      return fetchFond(account, operation).then(function(fond) {
-        if (!fond || !fond.id) return [];
+      return Promise.resolve().then(function() {
+        return fetchFond(account, operation);
+      }).then(function(fond) {
+        var fondId = num(fond && fond.id);
+        if (!Number.isSafeInteger(fondId) || fondId <= 0) {
+          return { tracks: [], complete: false, reason: "missing-playlist" };
+        }
+        var declaredTotal = num(fond && fond.musicCount);
         var all = [];
         function next(page) {
-          if (page > 50) return all;
-          return fetchPlaylistTracks(account, fond.id, page, 100, operation).then(function(data) {
-            var list = data && data.list || [];
-            for (var i = 0; i < list.length; i++) all.push(songToEntity(ctx.plugin.id, list[i]));
-            var total = num(data && data.total);
-            if (total > 0 && page * 100 < total || list.length >= 100) return next(page + 1);
-            return all;
-          });
+          if (page > FAVORITES_PAGE_MAX) return { tracks: all, complete: false, reason: "page-limit" };
+          return fetchPlaylistTracks(account, fondId, page, FAVORITES_PAGE_SIZE, operation).then(
+            function(data) {
+              var list = data && data.list || [];
+              for (var i = 0; i < list.length; i++) all.push(songToEntity(ctx.plugin.id, list[i]));
+              var total = num(data && data.total) || declaredTotal;
+              if (total > 0 && page * FAVORITES_PAGE_SIZE < total) return next(page + 1);
+              if (list.length >= FAVORITES_PAGE_SIZE) return next(page + 1);
+              if (total > 0 && all.length < total) return { tracks: all, complete: false, reason: "short-of-total" };
+              return { tracks: all, complete: true, reason: "" };
+            },
+            function(error) {
+              ctx.log.warn("波点「我喜欢」分页拉取失败", {
+                page,
+                message: error && error.message || ""
+              });
+              return { tracks: all, complete: false, reason: "page-failed" };
+            }
+          );
         }
         return next(1);
+      }).catch(function(error) {
+        ctx.log.warn("读取波点「我喜欢」歌单失败，本次不同步删除", {
+          message: error && error.message || ""
+        });
+        return { tracks: [], complete: false, reason: "fetch-failed" };
       });
     }
     var favoritesSync = null;
@@ -2929,7 +2953,10 @@ const __ceru_entry = (() => {
         if (!account.isSignedIn()) throw makeError("AUTH_REQUIRED", "请先登录波点音乐账号");
         return Promise.all([fetchAllBodianLiked(operation), findLocalFavorites(operation)]);
       }).then(function(res) {
-        var liked = res[0];
+        var remote = res[0] || {};
+        var liked = remote.tracks || [];
+        var complete = remote.complete === true;
+        var reason = str(remote.reason);
         var favorites = res[1];
         return listLocalFavoritesTracks(favorites.ref, operation).then(function(localTracks) {
           var likedIds = /* @__PURE__ */ new Set();
@@ -2947,10 +2974,18 @@ const __ceru_entry = (() => {
           for (var k = 0; k < liked.length; k++) {
             if (!localBdIds.has(str(liked[k].ref.id))) missing.push(liked[k]);
           }
+          var skippedRemoval = stale.length > 0 && !complete;
+          if (skippedRemoval) {
+            ctx.log.warn("波点「我喜欢」远端列表不完整，本次跳过本地删除", {
+              reason,
+              liked: liked.length,
+              pending: stale.length
+            });
+          }
           var removed = 0;
           var added = 0;
           var chain = Promise.resolve();
-          if (stale.length) {
+          if (stale.length && complete) {
             chain = chain.then(function() {
               return ctx.library.playlists.removeTracks({
                 target: favorites.ref,
@@ -2978,7 +3013,15 @@ const __ceru_entry = (() => {
             });
           }
           return chain.then(function() {
-            return { added, removed, liked: liked.length };
+            return {
+              added,
+              removed,
+              liked: liked.length,
+              complete,
+              skippedRemoval,
+              skippedCount: skippedRemoval ? stale.length : 0,
+              reason: skippedRemoval ? reason : ""
+            };
           });
         });
       }).finally(function() {
@@ -3460,9 +3503,16 @@ const __ceru_entry = (() => {
         return { count: items.length };
       });
     });
+    function describeFavoritesSync(result) {
+      var message = "已同步波点收藏：补进 " + result.added + " 首";
+      if (result.skippedRemoval) {
+        return message + "；远端列表不完整，已跳过删除 " + result.skippedCount + " 首本地收藏";
+      }
+      return message + "，移除 " + result.removed + " 首";
+    }
     register("library.syncFavorites", function(_input, operation) {
       return syncBodianFavorites(operation).then(function(result) {
-        showToast("已同步波点收藏：补进 " + result.added + " 首，移除 " + result.removed + " 首", "success");
+        showToast(describeFavoritesSync(result), result.skippedRemoval ? "warning" : "success");
         return result;
       }).catch(function(error) {
         showToast("同步收藏失败：" + (error && error.message || "请检查本地歌单权限"), "error");
