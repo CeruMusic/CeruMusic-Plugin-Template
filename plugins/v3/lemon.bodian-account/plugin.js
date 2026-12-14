@@ -291,7 +291,13 @@ exports.manifest = {
 exports.package = {
   formatVersion: 2,
   syntax: "js",
-  signature: null
+  signature: {
+    mode: "single@1",
+    algorithm: "ed25519",
+    keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
+    publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
+    value: "lcYTb5mXNhj+n2VKpL9sloCQJEZUIGY+2j5WEjQSdWmoSl0PulnM7tR9Y89qxNT6aFwT3kFBKh5lWE3/uva5CQ=="
+  }
 };
 // Invisible plugin logic
 const LogicMain = /* @ceru-self-contained */ async function LogicMain(ctx) {
