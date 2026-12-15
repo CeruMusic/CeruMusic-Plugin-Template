@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "local.lyric-bridge",
   name: "麻匪壁纸驱动器",
-  version: "1.0.3",
+  version: "1.0.4",
   publisher: "时迁酱",
   description: "为 Wallpaper Engine「麻匪 CD光盘磁带四合一 媒体识别」提供第三方联动。无需另开潮汐歌词，直接同步澜音的封面、进度和歌词，减少同名歌曲错配。支持壁纸暂停、切歌、拖动进度和随澜音启动。兼容 LyricBridge。",
   engines: {
@@ -15,8 +15,7 @@ exports.manifest = {
     },
     server: {
       module: "server.main",
-      runtime: "node",
-      port: 8765
+      runtime: "node"
     },
     views: [
       {
@@ -44,7 +43,7 @@ exports.manifest = {
       {
         key: "serve",
         name: "network.serve",
-        reason: "仅在本机 8765 端口为壁纸提供歌词和控制服务"
+        reason: "仅在本机从 8765、18765、28765、38765、48765 中选择一个可用端口，为壁纸提供歌词和控制服务"
       },
       {
         key: "read",
@@ -87,7 +86,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:71c30cb298ed2b87ee302803876633d2486599ec7520dcf520e88492eadb6813",
     publicKey: "MCowBQYDK2VwAyEAEpiA+AZJHPWm+0ocZIfSR/c/YTbRPbCjf3MoxSyNasc=",
-    value: "AVVqkZNLGtED0asZgpnt7GoZHohJce269+raz1VjavKrCX+JOYO+TtiFv+io0z3tYPW7hGRp1K0W+n2yyIcTCw=="
+    value: "No1wVgnl0wr0vLx11hGjDutf9f0CPgeJu9WFmm3BjOiBcgNOMNCSf0S9j79Mqg+45V2je8TKcXTlX3uSehZ4Dg=="
   }
 };
 // Invisible plugin logic
@@ -129,9 +128,9 @@ const __ceru_entry = (() => {
   ));
   var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-  // ../lan-remote/node_modules/base64-js/index.js
+  // node_modules/base64-js/index.js
   var require_base64_js = __commonJS({
-    "../lan-remote/node_modules/base64-js/index.js"(exports) {
+    "node_modules/base64-js/index.js"(exports) {
       "use strict";
       exports.byteLength = byteLength;
       exports.toByteArray = toByteArray;
@@ -238,60 +237,128 @@ const __ceru_entry = (() => {
 
   // src/art.js
   var import_base64_js = __toESM(require_base64_js(), 1);
-  function watchArt(ctx, prefs) {
-    let url = "", generation = 0;
-    async function update(state) {
-      const next = state?.track?.metadata?.artworkUrl || "";
-      const identity = JSON.stringify([state?.track?.ref, next]);
-      if (identity === url) return;
-      url = identity;
-      const version = ++generation;
-      if (!prefs().enabled || !/^https?:\/\//i.test(next)) return;
-      if ((await ctx.permissions.query({ key: "cover" })).status !== "granted") return;
-      const result = await ctx.http.request({
-        url: next,
-        permissionKey: "cover",
-        responseType: "arraybuffer",
-        timeoutMs: 6e3
-      });
-      if (result.status !== 200 || !result.body?.byteLength || result.body.byteLength > 7e5) return;
-      const bytes = new Uint8Array(result.body);
-      const type = bytes[0] === 255 && bytes[1] === 216 ? "jpeg" : bytes[0] === 137 && bytes[1] === 80 ? "png" : bytes[0] === 82 && bytes[8] === 87 ? "webp" : bytes[0] === 71 && bytes[1] === 73 ? "gif" : "";
-      if (type && generation === version && prefs().enabled)
-        await ctx.storage.set("art", {
-          session: prefs().session,
-          track: state.track.ref,
-          data: "data:image/" + type + ";base64," + (0, import_base64_js.fromByteArray)(bytes)
-        });
-    }
-    const refresh = () => ctx.player.getState({ permissionKey: "read" }).then(update).catch(() => {
-      url = "";
+  function candidates(url) {
+    if (!/^https?:\/\/p\d+\.music\.126\.net\//i.test(url)) return [url];
+    const base = url.split("#")[0];
+    const sizes = [800, 500, 320].map((size) => {
+      const param = "param=" + size + "y" + size;
+      return /[?&]param=/i.test(base) ? base.replace(/([?&])param=[^&]*/i, "$1" + param) : base + (base.includes("?") ? "&" : "?") + param;
     });
+    return [.../* @__PURE__ */ new Set([base, ...sizes])];
+  }
+  function imageData(result) {
+    if (result.status !== 200 || !result.body?.byteLength || result.body.byteLength > 1024 * 1024)
+      return;
+    const bytes = new Uint8Array(result.body);
+    const type = bytes[0] === 255 && bytes[1] === 216 ? "jpeg" : bytes[0] === 137 && bytes[1] === 80 ? "png" : bytes[0] === 82 && bytes[8] === 87 ? "webp" : bytes[0] === 71 && bytes[1] === 73 ? "gif" : "";
+    if (type) return "data:image/" + type + ";base64," + (0, import_base64_js.fromByteArray)(bytes);
+  }
+  function watchArt(ctx, prefs) {
+    let active, timer, sequence = 0;
+    function reset() {
+      clearTimeout(timer);
+      active = void 0;
+    }
+    async function download(job) {
+      for (const url of candidates(job.source)) {
+        if (active !== job || !prefs().enabled) return;
+        if ((await ctx.permissions.query({ key: "cover" })).status !== "granted") return false;
+        if (active !== job) return;
+        const written = [];
+        let committed = false;
+        try {
+          const data = imageData(
+            await ctx.http.request({
+              url,
+              permissionKey: "cover",
+              responseType: "arraybuffer",
+              timeoutMs: 6e3
+            })
+          );
+          if (active !== job || !prefs().enabled) return;
+          if (!data) continue;
+          const encoded = data.slice(data.indexOf(",") + 1);
+          const chunks = encoded.match(/.{1,400000}/g) || [];
+          const previous = await ctx.storage.get("art");
+          const version = prefs().session + "-" + ++sequence;
+          for (let i = 0; i < chunks.length; i++) {
+            if (active !== job || !prefs().enabled) return;
+            const key = "art:" + version + ":" + i;
+            written.push(key);
+            await ctx.storage.set(key, chunks[i]);
+          }
+          if (active !== job || !prefs().enabled) return;
+          await ctx.storage.set("art", {
+            session: prefs().session,
+            track: job.ref,
+            source: job.source,
+            type: data.slice(5, data.indexOf(";")),
+            version,
+            parts: chunks.length
+          });
+          committed = true;
+          if (previous?.parts && previous.version !== version)
+            for (let i = 0; i < previous.parts; i++)
+              await ctx.storage.delete("art:" + previous.version + ":" + i).catch(() => {
+              });
+          return true;
+        } catch {
+        } finally {
+          if (!committed) for (const key of written) await ctx.storage.delete(key).catch(() => {
+          });
+        }
+      }
+      return false;
+    }
+    function retry(job) {
+      if (active !== job || job.retries >= 2 || !prefs().enabled) return;
+      timer = setTimeout(() => void refresh(job), ++job.retries * 2e3);
+    }
+    async function update(state, retrying = false) {
+      if (!prefs().enabled) return;
+      const ref = state?.track?.ref;
+      const source = state?.track?.metadata?.artworkUrl || "";
+      const id = JSON.stringify([ref, source]);
+      if (id !== active?.id) {
+        reset();
+        active = { id, ref, source, retries: 0 };
+      } else if (!retrying) return;
+      const job = active;
+      if (!ref) return;
+      if (!source) return retry(job);
+      if (!/^https?:\/\//i.test(source)) return;
+      if (await download(job).catch(() => false) === false) retry(job);
+    }
+    async function refresh(job) {
+      try {
+        const state = await ctx.player.getState({ permissionKey: "read" });
+        if (active === job) await update(state, true);
+      } catch {
+        if (job) retry(job);
+      }
+    }
+    ctx.effects.add(reset);
     ctx.effects.add(
       ctx.events.on(
         "player.changed",
         (state) => {
-          if (prefs().enabled)
-            void update(state).catch(() => {
-              url = "";
-            });
+          void update(state);
         },
         { permissionKey: "read" }
       )
     );
     return () => {
-      generation++;
-      url = "";
+      reset();
       if (prefs().enabled) void refresh();
       else void ctx.storage.delete("art").catch(() => {
       });
     };
   }
 
-  // ../../CeruMusic-Plugin-Cli/packages/sdk/dist/lifecycle.js
+  // node_modules/@shiqianjiang/ceru-plugin-sdk/dist/lifecycle.js
   var LIFECYCLE_NAMES = ["onAppReady", "onInstall", "onUninstall", "onEnable", "onDisable", "onUpdate", "onOnline", "onOffline", "onLocaleChange", "onBeforeQuit", "onWindowShow", "onWindowHide", "onWindowFocus", "onWindowBlur", "onSuspend", "onResume", "onLock", "onUnlock", "onThemeChange", "onConfigChange", "onPermissionChange"];
 
-  // ../../CeruMusic-Plugin-Cli/packages/sdk/dist/index.js
+  // node_modules/@shiqianjiang/ceru-plugin-sdk/dist/index.js
   function definePlugin(entry) {
     if (typeof entry === "function")
       return entry;
@@ -331,16 +398,30 @@ const __ceru_entry = (() => {
   var index_default = definePlugin(async (ctx) => {
     if (ctx.lifecycleOnly) return;
     const saved = await ctx.storage.get("preferences");
-    let prefs = { enabled: false, control: true, translation: false, auto: true, ...saved };
-    prefs.enabled = prefs.enabled && prefs.auto;
+    let prefs = { enabled: true, control: true, translation: false, auto: true, ...saved };
+    prefs.enabled = prefs.auto && (prefs.enabled || saved?.change == null);
     const session = Date.now().toString(36) + Math.random().toString(36).slice(2);
     const save = async (next) => {
       await ctx.storage.set("preferences", { ...next, session });
       prefs = { ...next, session };
     };
     await save(prefs);
+    async function requestAccess(key, operation) {
+      let { status } = await ctx.permissions.query({ key });
+      if (status === "prompt" || status === "expired")
+        status = (await ctx.permissions.request({ key, intent: operation?.userIntent })).status;
+      return status === "granted";
+    }
     const refresh = watchArt(ctx, () => prefs);
-    refresh();
+    async function requestStartupAccess() {
+      if (!await requestAccess("serve") || !prefs.enabled) return;
+      if (!await requestAccess("read") || !prefs.enabled) return;
+      refresh();
+      if (prefs.control) await requestAccess("control");
+    }
+    if (prefs.enabled)
+      void requestStartupAccess().catch(() => ctx.log.warn("请在插件配置中检查壁纸联动权限"));
+    else refresh();
     let latest;
     const publish = async () => {
       if (!prefs.enabled) return;
@@ -382,10 +463,7 @@ const __ceru_entry = (() => {
           "cover",
           ...next.control ? ["control"] : []
         ]) {
-          let { status } = await ctx.permissions.query({ key });
-          if (status === "prompt" || status === "expired")
-            status = (await ctx.permissions.request({ key, intent: operation?.userIntent })).status;
-          if (status !== "granted") {
+          if (!await requestAccess(key, operation)) {
             if (key === "serve" || key === "read")
               throw Error("请在插件权限中允许本机服务和读取播放状态");
             if (key === "control") next.control = false;
@@ -682,27 +760,67 @@ var __ceru_component = {
           ])
         ])) : _createCommentVNode("v-if", true),
         status.value.running && prefs.value.control && !status.value.control ? (_openBlock(), _createElementBlock("p", _hoisted_16, " \u64AD\u653E\u63A7\u5236\u5C1A\u672A\u6388\u6743\uFF0C\u5F53\u524D\u4EC5\u540C\u6B65\u663E\u793A\u3002\u8BF7\u5728\u63D2\u4EF6\u6743\u9650\u4E2D\u5141\u8BB8\u63A7\u5236\u64AD\u653E\u3002 ")) : _createCommentVNode("v-if", true),
-        _cache[13] || (_cache[13] = _createElementVNode(
-          "footer",
-          null,
-          [
-            _createTextVNode(" \u4EC5\u9650\u672C\u673A \xB7 \u517C\u5BB9 LyricBridge"),
-            _createElementVNode("br"),
-            _createTextVNode("\u8054\u52A8\u9884\u89C8\u3000"),
-            _createElementVNode("code", null, "http://127.0.0.1:8765/"),
-            _createElementVNode("br"),
-            _createTextVNode("\u8FDE\u63A5\u6570\u5305\u542B\u9884\u89C8\u9875\u3002\u82E5\u58C1\u7EB8\u6CA1\u6709\u54CD\u5E94\uFF0C\u8BF7\u5148\u9000\u51FA\u5360\u7528 8765 \u7AEF\u53E3\u7684\u5176\u4ED6\u7A0B\u5E8F\u3002 ")
-          ],
-          -1
-          /* CACHED */
-        ))
+        _createElementVNode("footer", null, [
+          _cache[16] || (_cache[16] = _createTextVNode(
+            " \u4EC5\u9650\u672C\u673A \xB7 \u517C\u5BB9 LyricBridge",
+            -1
+            /* CACHED */
+          )),
+          _cache[17] || (_cache[17] = _createElementVNode(
+            "br",
+            null,
+            null,
+            -1
+            /* CACHED */
+          )),
+          status.value.running && status.value.port ? (_openBlock(), _createElementBlock(
+            _Fragment,
+            { key: 0 },
+            [
+              _cache[13] || (_cache[13] = _createTextVNode(
+                " \u8054\u52A8\u9884\u89C8\u3000",
+                -1
+                /* CACHED */
+              )),
+              _createElementVNode(
+                "code",
+                null,
+                "http://127.0.0.1:" + _toDisplayString(status.value.port) + "/",
+                1
+                /* TEXT */
+              ),
+              _cache[14] || (_cache[14] = _createElementVNode(
+                "br",
+                null,
+                null,
+                -1
+                /* CACHED */
+              )),
+              _cache[15] || (_cache[15] = _createTextVNode(
+                "\u8FDE\u63A5\u6570\u5305\u542B\u9884\u89C8\u9875\u3002 ",
+                -1
+                /* CACHED */
+              ))
+            ],
+            64
+            /* STABLE_FRAGMENT */
+          )) : (_openBlock(), _createElementBlock(
+            _Fragment,
+            { key: 1 },
+            [
+              _createTextVNode("\u542F\u52A8\u65F6\u81EA\u52A8\u9009\u62E9\u53EF\u7528\u7AEF\u53E3\u3002")
+            ],
+            64
+            /* STABLE_FRAGMENT */
+          ))
+        ])
       ]);
     };
   }
 };
-__ceru_component.__scopeId = "data-v-f8f43b555402";
+__ceru_component.__scopeId = "data-v-f3622d8f18e1";
 var Bridge_default = __ceru_component;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.offset[data-v-f8f43b555402] {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n.offset button[data-v-f8f43b555402] {\n  color: inherit;\n  background: #8882;\n  border: 0;\n  min-width: 30px;\n  height: 30px;\n  border-radius: 9px;\n  white-space: nowrap;\n}\n.offset button[data-v-f8f43b555402]:nth-child(2) {\n  min-width: 72px;\n  font-variant-numeric: tabular-nums;\n}\n.offset button[data-v-f8f43b555402]:hover {\n  background: #8884;\n}\n.driver[data-v-f8f43b555402] {\n  max-width: 800px;\n  margin: auto;\n  padding: 16px 18px 32px;\n  color: var(--td-text-color-primary, inherit);\n  font-size: 14px;\n  line-height: 1.6;\n}\n.stage[data-v-f8f43b555402] {\n  position: relative;\n  overflow: hidden;\n  border-radius: 18px;\n  background:\n    linear-gradient(\n      115deg,\n      #191929,\n      #38304b 67%,\n      #915b52);\n  color: #fff7ec;\n  isolation: isolate;\n}\n.copy[data-v-f8f43b555402] {\n  padding: 26px 7%;\n  background:\n    linear-gradient(\n      90deg,\n      #201d32 5%,\n      #211d32b0 53%,\n      transparent);\n}\nsmall[data-v-f8f43b555402] {\n  font-size: 10px;\n  letter-spacing: 1.7px;\n  color: #ffd69e;\n}\nh2[data-v-f8f43b555402] {\n  font-size: clamp(22px, 3vw, 29px);\n  line-height: 1.3;\n  margin: 10px 0 4px;\n  letter-spacing: 0.5px;\n}\np[data-v-f8f43b555402] {\n  margin: 3px 0 0;\n  font-size: 13px;\n  opacity: 0.72;\n}\n.signal[data-v-f8f43b555402] {\n  margin-top: 22px;\n  font-size: 12px;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n}\n.signal i[data-v-f8f43b555402] {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: #bcb6c0;\n}\n.signal .lit[data-v-f8f43b555402] {\n  background: #94ebbf;\n  box-shadow: 0 0 10px #70dba7;\n}\n.record[data-v-f8f43b555402],\n.record i[data-v-f8f43b555402],\n.record[data-v-f8f43b555402]:after {\n  position: absolute;\n  border-radius: 50%;\n}\n.record[data-v-f8f43b555402] {\n  width: 260px;\n  height: 260px;\n  top: calc(50% - 130px);\n  right: -42px;\n  z-index: -1;\n  background:\n    repeating-radial-gradient(#0000 0 2px, #ffffff17 2px 3px),\n    conic-gradient(\n      #16131c,\n      #625663,\n      #18151f 24%,\n      #100f17 51%,\n      #857070,\n      #171520 76%,\n      #16131c);\n  box-shadow: 0 8px 35px #160d20a0;\n  border: 3px solid #181722;\n}\n.record i[data-v-f8f43b555402] {\n  inset: 33%;\n  background:\n    linear-gradient(\n      40deg,\n      #dc7758,\n      #ffe8a8);\n  box-shadow: 0 0 0 5px #14131d;\n}\n.record[data-v-f8f43b555402]:after {\n  content: \"\";\n  inset: 48%;\n  background: #352736;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .spin[data-v-f8f43b555402] {\n    animation: rotate-f8f43b555402 18s linear infinite;\n  }\n}\n@keyframes rotate-f8f43b555402 {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.row[data-v-f8f43b555402] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  padding: 18px 4px;\n  border-bottom: 1px solid var(--td-component-stroke, #8883);\n}\nstrong[data-v-f8f43b555402] {\n  font-weight: 600;\n}\nbutton[data-v-f8f43b555402] {\n  cursor: pointer;\n}\nbutton[role=switch][data-v-f8f43b555402] {\n  flex: none;\n  width: 42px;\n  height: 24px;\n  border-radius: 20px;\n  padding: 3px;\n  background: #85859480;\n  border: 0;\n  transition: background 0.2s;\n}\nbutton[role=switch] i[data-v-f8f43b555402] {\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: white;\n  box-shadow: 0 1px 4px #0003;\n  border-radius: 50%;\n  transition: transform 0.2s;\n}\nbutton[aria-checked=true][data-v-f8f43b555402] {\n  background: var(--td-brand-color, #635ada);\n}\nbutton[aria-checked=true] i[data-v-f8f43b555402] {\n  transform: translateX(18px);\n}\nbutton[data-v-f8f43b555402]:disabled {\n  opacity: 0.5;\n}\n.now[data-v-f8f43b555402],\n.warning[data-v-f8f43b555402] {\n  padding: 14px 16px;\n  border-radius: 12px;\n  background: #8472ce16;\n  overflow-wrap: anywhere;\n  margin: 10px 0;\n}\n.now span[data-v-f8f43b555402] {\n  float: right;\n  font-size: 12px;\n  opacity: 0.75;\n}\n.now p[data-v-f8f43b555402] {\n  white-space: pre-line;\n}\n.warning[data-v-f8f43b555402] {\n  background: #e8922120;\n}\n.warning button[data-v-f8f43b555402] {\n  background: none;\n  border: none;\n  color: inherit;\n  text-decoration: underline;\n}\nfooter[data-v-f8f43b555402] {\n  font-size: 12px;\n  opacity: 0.68;\n  margin: 20px 4px;\n  line-height: 2;\n  user-select: text;\n}\n@media (max-width: 530px) {\n  .record[data-v-f8f43b555402] {\n    right: -125px;\n  }\n  .driver[data-v-f8f43b555402] {\n    padding: 8px;\n  }\n  .copy[data-v-f8f43b555402] {\n    padding: 20px;\n  }\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(Bridge_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.offset[data-v-f3622d8f18e1] {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n}\n.offset button[data-v-f3622d8f18e1] {\n  color: inherit;\n  background: #8882;\n  border: 0;\n  min-width: 30px;\n  height: 30px;\n  border-radius: 9px;\n  white-space: nowrap;\n}\n.offset button[data-v-f3622d8f18e1]:nth-child(2) {\n  min-width: 72px;\n  font-variant-numeric: tabular-nums;\n}\n.offset button[data-v-f3622d8f18e1]:hover {\n  background: #8884;\n}\n.driver[data-v-f3622d8f18e1] {\n  max-width: 800px;\n  margin: auto;\n  padding: 16px 18px 32px;\n  color: var(--td-text-color-primary, inherit);\n  font-size: 14px;\n  line-height: 1.6;\n}\n.stage[data-v-f3622d8f18e1] {\n  position: relative;\n  overflow: hidden;\n  border-radius: 18px;\n  background:\n    linear-gradient(\n      115deg,\n      #191929,\n      #38304b 67%,\n      #915b52);\n  color: #fff7ec;\n  isolation: isolate;\n}\n.copy[data-v-f3622d8f18e1] {\n  padding: 26px 7%;\n  background:\n    linear-gradient(\n      90deg,\n      #201d32 5%,\n      #211d32b0 53%,\n      transparent);\n}\nsmall[data-v-f3622d8f18e1] {\n  font-size: 10px;\n  letter-spacing: 1.7px;\n  color: #ffd69e;\n}\nh2[data-v-f3622d8f18e1] {\n  font-size: clamp(22px, 3vw, 29px);\n  line-height: 1.3;\n  margin: 10px 0 4px;\n  letter-spacing: 0.5px;\n}\np[data-v-f3622d8f18e1] {\n  margin: 3px 0 0;\n  font-size: 13px;\n  opacity: 0.72;\n}\n.signal[data-v-f3622d8f18e1] {\n  margin-top: 22px;\n  font-size: 12px;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n}\n.signal i[data-v-f3622d8f18e1] {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: #bcb6c0;\n}\n.signal .lit[data-v-f3622d8f18e1] {\n  background: #94ebbf;\n  box-shadow: 0 0 10px #70dba7;\n}\n.record[data-v-f3622d8f18e1],\n.record i[data-v-f3622d8f18e1],\n.record[data-v-f3622d8f18e1]:after {\n  position: absolute;\n  border-radius: 50%;\n}\n.record[data-v-f3622d8f18e1] {\n  width: 260px;\n  height: 260px;\n  top: calc(50% - 130px);\n  right: -42px;\n  z-index: -1;\n  background:\n    repeating-radial-gradient(#0000 0 2px, #ffffff17 2px 3px),\n    conic-gradient(\n      #16131c,\n      #625663,\n      #18151f 24%,\n      #100f17 51%,\n      #857070,\n      #171520 76%,\n      #16131c);\n  box-shadow: 0 8px 35px #160d20a0;\n  border: 3px solid #181722;\n}\n.record i[data-v-f3622d8f18e1] {\n  inset: 33%;\n  background:\n    linear-gradient(\n      40deg,\n      #dc7758,\n      #ffe8a8);\n  box-shadow: 0 0 0 5px #14131d;\n}\n.record[data-v-f3622d8f18e1]:after {\n  content: \"\";\n  inset: 48%;\n  background: #352736;\n}\n@media (prefers-reduced-motion: no-preference) {\n  .spin[data-v-f3622d8f18e1] {\n    animation: rotate-f3622d8f18e1 18s linear infinite;\n  }\n}\n@keyframes rotate-f3622d8f18e1 {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.row[data-v-f3622d8f18e1] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  padding: 18px 4px;\n  border-bottom: 1px solid var(--td-component-stroke, #8883);\n}\nstrong[data-v-f3622d8f18e1] {\n  font-weight: 600;\n}\nbutton[data-v-f3622d8f18e1] {\n  cursor: pointer;\n}\nbutton[role=switch][data-v-f3622d8f18e1] {\n  flex: none;\n  width: 42px;\n  height: 24px;\n  border-radius: 20px;\n  padding: 3px;\n  background: #85859480;\n  border: 0;\n  transition: background 0.2s;\n}\nbutton[role=switch] i[data-v-f3622d8f18e1] {\n  display: block;\n  width: 18px;\n  height: 18px;\n  background: white;\n  box-shadow: 0 1px 4px #0003;\n  border-radius: 50%;\n  transition: transform 0.2s;\n}\nbutton[aria-checked=true][data-v-f3622d8f18e1] {\n  background: var(--td-brand-color, #635ada);\n}\nbutton[aria-checked=true] i[data-v-f3622d8f18e1] {\n  transform: translateX(18px);\n}\nbutton[data-v-f3622d8f18e1]:disabled {\n  opacity: 0.5;\n}\n.now[data-v-f3622d8f18e1],\n.warning[data-v-f3622d8f18e1] {\n  padding: 14px 16px;\n  border-radius: 12px;\n  background: #8472ce16;\n  overflow-wrap: anywhere;\n  margin: 10px 0;\n}\n.now span[data-v-f3622d8f18e1] {\n  float: right;\n  font-size: 12px;\n  opacity: 0.75;\n}\n.now p[data-v-f3622d8f18e1] {\n  white-space: pre-line;\n}\n.warning[data-v-f3622d8f18e1] {\n  background: #e8922120;\n}\n.warning button[data-v-f3622d8f18e1] {\n  background: none;\n  border: none;\n  color: inherit;\n  text-decoration: underline;\n}\nfooter[data-v-f3622d8f18e1] {\n  font-size: 12px;\n  opacity: 0.68;\n  margin: 20px 4px;\n  line-height: 2;\n  user-select: text;\n}\n@media (max-width: 530px) {\n  .record[data-v-f3622d8f18e1] {\n    right: -125px;\n  }\n  .driver[data-v-f3622d8f18e1] {\n    padding: 8px;\n  }\n  .copy[data-v-f3622d8f18e1] {\n    padding: 20px;\n  }\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(Bridge_default,bridge);};};
 
 const surfaces = {
 "bridge": ViewBridgeSurface
@@ -753,9 +871,9 @@ const __ceru_entry = (() => {
   ));
   var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/constants.js
+  // node_modules/ws/lib/constants.js
   var require_constants = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/constants.js"(exports, module) {
+    "node_modules/ws/lib/constants.js"(exports, module) {
       "use strict";
       var BINARY_TYPES = ["nodebuffer", "arraybuffer", "fragments"];
       var hasBlob = typeof Blob !== "undefined";
@@ -786,9 +904,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/buffer-util.js
+  // node_modules/ws/lib/buffer-util.js
   var require_buffer_util = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/buffer-util.js"(exports, module) {
+    "node_modules/ws/lib/buffer-util.js"(exports, module) {
       "use strict";
       var { EMPTY_BUFFER } = require_constants();
       var FastBuffer = Buffer[Symbol.species];
@@ -861,9 +979,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/limiter.js
+  // node_modules/ws/lib/limiter.js
   var require_limiter = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/limiter.js"(exports, module) {
+    "node_modules/ws/lib/limiter.js"(exports, module) {
       "use strict";
       var kDone = /* @__PURE__ */ Symbol("kDone");
       var kRun = /* @__PURE__ */ Symbol("kRun");
@@ -911,9 +1029,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/permessage-deflate.js
+  // node_modules/ws/lib/permessage-deflate.js
   var require_permessage_deflate = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/permessage-deflate.js"(exports, module) {
+    "node_modules/ws/lib/permessage-deflate.js"(exports, module) {
       "use strict";
       var zlib = __require("zlib");
       var bufferUtil = require_buffer_util();
@@ -1304,9 +1422,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/validation.js
+  // node_modules/ws/lib/validation.js
   var require_validation = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/validation.js"(exports, module) {
+    "node_modules/ws/lib/validation.js"(exports, module) {
       "use strict";
       var { isUtf8 } = __require("buffer");
       var { hasBlob } = require_constants();
@@ -1505,9 +1623,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/receiver.js
+  // node_modules/ws/lib/receiver.js
   var require_receiver = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/receiver.js"(exports, module) {
+    "node_modules/ws/lib/receiver.js"(exports, module) {
       "use strict";
       var { Writable } = __require("stream");
       var PerMessageDeflate2 = require_permessage_deflate();
@@ -2128,9 +2246,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/sender.js
+  // node_modules/ws/lib/sender.js
   var require_sender = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/sender.js"(exports, module) {
+    "node_modules/ws/lib/sender.js"(exports, module) {
       "use strict";
       var { Duplex } = __require("stream");
       var { randomFillSync } = __require("crypto");
@@ -2621,9 +2739,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/event-target.js
+  // node_modules/ws/lib/event-target.js
   var require_event_target = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/event-target.js"(exports, module) {
+    "node_modules/ws/lib/event-target.js"(exports, module) {
       "use strict";
       var { kForOnEventAttribute, kListener } = require_constants();
       var kCode = /* @__PURE__ */ Symbol("kCode");
@@ -2850,9 +2968,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/extension.js
+  // node_modules/ws/lib/extension.js
   var require_extension = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/extension.js"(exports, module) {
+    "node_modules/ws/lib/extension.js"(exports, module) {
       "use strict";
       var { tokenChars } = require_validation();
       function push(dest, name, elem) {
@@ -3003,9 +3121,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/websocket.js
+  // node_modules/ws/lib/websocket.js
   var require_websocket = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/websocket.js"(exports, module) {
+    "node_modules/ws/lib/websocket.js"(exports, module) {
       "use strict";
       var EventEmitter = __require("events");
       var https = __require("https");
@@ -3899,9 +4017,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/stream.js
+  // node_modules/ws/lib/stream.js
   var require_stream = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/stream.js"(exports, module) {
+    "node_modules/ws/lib/stream.js"(exports, module) {
       "use strict";
       var WebSocket2 = require_websocket();
       var { Duplex } = __require("stream");
@@ -3997,9 +4115,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/subprotocol.js
+  // node_modules/ws/lib/subprotocol.js
   var require_subprotocol = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/subprotocol.js"(exports, module) {
+    "node_modules/ws/lib/subprotocol.js"(exports, module) {
       "use strict";
       var { tokenChars } = require_validation();
       function parse(header) {
@@ -4042,9 +4160,9 @@ const __ceru_entry = (() => {
     }
   });
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/lib/websocket-server.js
+  // node_modules/ws/lib/websocket-server.js
   var require_websocket_server = __commonJS({
-    "../../CeruMusic-Plugin-Cli/node_modules/ws/lib/websocket-server.js"(exports, module) {
+    "node_modules/ws/lib/websocket-server.js"(exports, module) {
       "use strict";
       var EventEmitter = __require("events");
       var http = __require("http");
@@ -4449,7 +4567,7 @@ const __ceru_entry = (() => {
     default: () => server_default
   });
 
-  // ../../CeruMusic-Plugin-Cli/packages/sdk/dist/server.js
+  // node_modules/@shiqianjiang/ceru-plugin-sdk/dist/server.js
   function defineServer(entry) {
     return entry;
   }
@@ -4457,7 +4575,7 @@ const __ceru_entry = (() => {
   // src/server.js
   var import_node_http = __require("node:http");
 
-  // ../../CeruMusic-Plugin-Cli/node_modules/ws/wrapper.mjs
+  // node_modules/ws/wrapper.mjs
   var import_stream = __toESM(require_stream(), 1);
   var import_extension = __toESM(require_extension(), 1);
   var import_permessage_deflate = __toESM(require_permessage_deflate(), 1);
@@ -4621,14 +4739,15 @@ const __ceru_entry = (() => {
     };
   }
   var norm = (s) => String(s || "").toLowerCase().replace(/[\p{P}\p{S}\s]/gu, "");
-  async function controlPlayer(ctx, d, f) {
+  async function controlPlayer(ctx, d, f, trackRevision = f?.revision) {
     const cmd = d.cmd;
-    if (!f?.key || typeof d.title !== "string" || norm(d.title) !== norm(f.title) || d.artist && f.artist && norm(d.artist) !== norm(f.artist) || "key" in d && d.key !== f.key || "revision" in d && d.revision !== f.revision)
+    const sameTrackRevision = (cmd === "toggle" || cmd === "previous" || cmd === "next") && d.key === f?.key && Number.isSafeInteger(d.revision) && d.revision >= trackRevision && d.revision < f?.revision;
+    if (!f?.key || typeof d.title !== "string" || norm(d.title) !== norm(f.title) || d.artist && f.artist && norm(d.artist) !== norm(f.artist) || "key" in d && d.key !== f.key || "revision" in d && d.revision !== f.revision && !sameTrackRevision)
       return false;
     const p = ctx.player, opts = { permissionKey: "control" };
     if (cmd === "toggle" && f.capabilities.play) {
       if (f.playing) await p.pause(opts);
-      else await p.play(null, opts);
+      else await p.play(void 0, opts);
     } else if ((cmd === "next" || cmd === "previous") && f.capabilities[cmd]) await p[cmd](opts);
     else if (cmd === "seek" && f.capabilities.seek && Number.isFinite(d.seconds) && d.seconds >= 0 && d.seconds <= f.dur)
       await p.seek(Math.round(d.seconds * 1e3), opts);
@@ -5206,7 +5325,7 @@ buttons.forEach(b=>b.onclick=()=>command(b.dataset.cmd))
 range.oninput=()=>drag=true
 range.onchange=()=>{command('seek',+range.value);drag=false}
 function connect(){
- ws=new WebSocket('ws://127.0.0.1:8765')
+ ws=new WebSocket('ws://'+location.host,'tidal-lyrics')
  ws.onclose=()=>{q('h1').textContent='连接已断开';buttons.forEach(b=>b.disabled=true);range.disabled=true;setTimeout(connect,1800)}
  ws.onmessage=e=>{
  const f=JSON.parse(e.data);if(!f.lyr)return
@@ -5220,9 +5339,9 @@ function connect(){
 connect()</script></html>`;
 
   // src/server.js
-  var PORT = 8765;
-  function allowed({ headers: { host, origin } }) {
-    if (!["localhost:8765", "127.0.0.1:8765"].includes(host)) return false;
+  var PORTS = [8765, 18765, 28765, 38765, 48765];
+  function allowed({ headers: { host, origin } }, port) {
+    if (host !== "localhost:" + port && host !== "127.0.0.1:" + port) return false;
     if (!origin || origin === "null" || origin.startsWith("file://")) return true;
     return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin);
   }
@@ -5231,7 +5350,7 @@ connect()</script></html>`;
     const previous = (await read("preferences"))?.session;
     const granted = async (key) => (await ctx.permissions.query({ key })).status === "granted";
     let prefs = {}, running, media, current, revision = 0, control = false, off = Number(await read("offset")) || 0;
-    let error = "", attempt, lastStatus = "", dead = false, busy = false, tickNo = 0, commandBusy = false;
+    let error = "", attempt, retryAt = Infinity, lastStatus = "", dead = false, busy = false, tickNo = 0, commandTail = Promise.resolve(), pendingCommands = 0;
     const clients = /* @__PURE__ */ new Set(), clock = createClock(), catalog = createCatalog(ctx, "cover");
     function send(ws, value) {
       if (ws.readyState !== 1) return;
@@ -5242,8 +5361,14 @@ connect()</script></html>`;
       ws.send(JSON.stringify(value));
     }
     function snapshot(ws, full = false) {
-      if (!current) return;
-      const cover = full || ws.lastCover !== current.cover ? current.cover : null;
+      if (!current) {
+        ws.lastCover = "";
+        const idle = { key: "", revision, cover: "", lyr: lyric() };
+        return send(ws, frame({ status: "idle" }, idle, false, off));
+      }
+      const identity = JSON.stringify([current.key, current.title, current.artist, current.album]);
+      const cover = full || ws.coverIdentity !== identity || ws.lastCover !== current.cover ? current.cover : null;
+      ws.coverIdentity = identity;
       ws.lastCover = current.cover;
       send(ws, { ...current, cover });
     }
@@ -5259,6 +5384,7 @@ connect()</script></html>`;
         media = {
           key,
           revision: ++revision,
+          trackRevision: revision,
           cover: "",
           lyr: lyric(),
           retries: 0,
@@ -5274,11 +5400,11 @@ connect()</script></html>`;
     async function extras(p) {
       const m = media;
       if (!m?.key) return;
-      const doc = await read("currentLyrics");
+      const doc = await read("currentLyrics").catch(() => null);
       if (doc?.session === prefs.session && keyOf(doc.track) === m.key && (doc.lines?.length || doc.plainText)) {
         m.host = true;
         updateLyrics(m, doc);
-      } else if (!m.host && !m.pending && !m.lyr.n && m.retries < 3 && await granted("lyrics")) {
+      } else if (ctx.music?.tracks?.lyrics && !m.host && !m.pending && !m.lyr.n && m.retries < 3 && await granted("lyrics")) {
         m.pending = true;
         m.retries++;
         void ctx.music.tracks.lyrics(p.track.ref, { permissionKey: "lyrics" }).then((result) => {
@@ -5294,10 +5420,21 @@ connect()</script></html>`;
         m.url = url;
       }
       if (url && !m.cover) {
-        const art = await read("art");
-        if (art?.session === prefs.session && keyOf(art.track) === m.key) m.cover = art.data;
-        else if (/^data:image\/(png|jpeg|webp);base64,/.test(url) && url.length < 95e4)
+        if (/^data:image\/(png|jpeg|webp|gif);base64,/.test(url) && url.length < 14e5)
           m.cover = url;
+        else {
+          const art = await read("art");
+          if (art?.session === prefs.session && keyOf(art.track) === m.key && art.source === url) {
+            if (typeof art.data === "string") m.cover = art.data;
+            else if (Number.isSafeInteger(art.parts) && art.parts > 0 && art.parts <= 4) {
+              const chunks = await Promise.all(
+                Array.from({ length: art.parts }, (_, i) => read("art:" + art.version + ":" + i))
+              );
+              if (m === media && chunks.every((chunk) => typeof chunk === "string"))
+                m.cover = "data:" + art.type + ";base64," + chunks.join("");
+            }
+          }
+        }
       }
       if (ctx.http?.request && !m.catalogDone && !m.catalogPending && m.catalogTries < 3 && Date.now() >= (m.catalogNextAt || 0) && p.track?.title && await granted("cover")) {
         m.catalogPending = true;
@@ -5342,19 +5479,25 @@ connect()</script></html>`;
           sessions: [],
           clients: clients.size
         });
-      let ok = false;
-      if (control && !commandBusy && clients.has(ws)) {
-        commandBusy = true;
+      const button = ["toggle", "previous", "next"].includes(d.cmd);
+      if (!control || !clients.has(ws) || pendingCommands >= (button ? 2 : 1))
+        return send(ws, { type: "command-result", ok: false });
+      const queuedAt = Date.now();
+      pendingCommands++;
+      commandTail = commandTail.then(async () => {
+        let ok = false;
         try {
+          if (!clients.has(ws) || !control || Date.now() - queuedAt > 5e3) return;
           const active = await read("preferences");
-          if (!active?.enabled || !active.control || !clients.has(ws)) throw Error("只读");
+          if (!active?.enabled || !active.control || !await granted("control") || !clients.has(ws))
+            return;
           if (d.cmd === "reset" || d.cmd === "offset" && Number.isFinite(d.ms)) {
             off = d.cmd === "reset" ? 0 : Math.max(-5e3, Math.min(5e3, off + d.ms));
             await ctx.storage.set("offset", off);
             ok = true;
-          } else if (["toggle", "next", "previous", "seek"].includes(d.cmd)) {
+          } else if (button || d.cmd === "seek") {
             await sample();
-            if (clients.has(ws)) ok = await controlPlayer(ctx, d, current);
+            if (clients.has(ws)) ok = await controlPlayer(ctx, d, current, media.trackRevision);
             if (ok && d.cmd === "seek") clock.seek(Math.round(d.seconds * 1e3));
           } else if (d.cmd === "retry" && media) {
             media = void 0;
@@ -5362,21 +5505,28 @@ connect()</script></html>`;
           }
         } catch {
         } finally {
-          commandBusy = false;
+          pendingCommands--;
+          send(ws, { type: "command-result", ok });
         }
-      }
-      send(ws, { type: "command-result", ok });
+      }).catch(() => {
+      });
+      return commandTail;
     }
     async function open() {
-      const wss = new import_websocket_server.default({
-        noServer: true,
-        maxPayload: 16384,
-        perMessageDeflate: false,
-        handleProtocols: (set) => set.has("tidal-lyrics") ? "tidal-lyrics" : false
-      });
+      for (const port of PORTS) {
+        if (dead) return;
+        try {
+          if (await openPort(port)) return;
+        } catch (e) {
+          if (e.code !== "EADDRINUSE") throw e;
+        }
+      }
+      throw Error("本机端口 " + PORTS.join("、") + " 均被占用，5 秒后自动重试。");
+    }
+    async function openPort(port) {
       function upgrade(req, socket, head) {
         socket.on("error", () => socket.destroy());
-        if (!running || running.wss !== wss || !allowed(req) || clients.size >= 12) {
+        if (!running || running.wss !== wss || !allowed(req, port) || clients.size >= 12) {
           socket.destroy();
           return;
         }
@@ -5398,7 +5548,7 @@ connect()</script></html>`;
             this.on("upgrade", upgrade);
             attached = true;
           }
-          if (!allowed(req)) {
+          if (!allowed(req, port)) {
             res.writeHead(403);
             res.end();
             return;
@@ -5410,11 +5560,19 @@ connect()</script></html>`;
           });
           res.end(preview);
         },
-        { permissionKey: "serve", port: PORT }
+        { permissionKey: "serve", port, lan: false }
       );
+      if (handle.port !== port || dead) {
+        await handle.close();
+        return false;
+      }
+      const wss = new import_websocket_server.default({
+        noServer: true,
+        maxPayload: 16384,
+        perMessageDeflate: false,
+        handleProtocols: (set) => set.has("tidal-lyrics") ? "tidal-lyrics" : false
+      });
       try {
-        if (handle.port !== PORT)
-          throw Error("8765 端口被占用，请退出潮汐歌词或其他占用程序，再重试。");
         await new Promise((resolve, reject) => {
           const req = (0, import_node_http.get)(handle.url, { agent: false }, (res) => {
             res.resume();
@@ -5425,6 +5583,7 @@ connect()</script></html>`;
         });
         if (!attached || dead) throw Error("无法启动 WebSocket");
         running = { handle, wss };
+        return true;
       } catch (e) {
         wss.close();
         await handle.close();
@@ -5455,20 +5614,23 @@ connect()</script></html>`;
         error = "";
         return;
       }
-      if (!await granted("serve") || !await granted("read")) {
+      const missing = !await granted("serve") ? "本机服务" : !await granted("read") ? "播放状态读取" : "";
+      if (missing) {
         await stop();
-        error = "请在插件详情中授权本机服务和播放读取权限，再重试。";
+        error = "缺少「" + missing + "」权限，请在插件管理 → 麻匪壁纸驱动器 → 权限中允许。";
         attempt = void 0;
         return;
       }
       off = Number(await read("offset")) || 0;
       control = prefs.control && await granted("control");
-      if (!running && attempt !== (cfg.change || cfg.session)) {
+      if (!running && (attempt !== (cfg.change || cfg.session) || Date.now() >= retryAt)) {
         attempt = cfg.change || cfg.session;
+        retryAt = Infinity;
         try {
           await open();
           error = "";
         } catch (e) {
+          retryAt = Date.now() + 5e3;
           error = e.message;
         }
       }
@@ -5481,7 +5643,8 @@ connect()</script></html>`;
         if (slow || !running && tickNo % 2 === 0) await sync();
         if (running && (slow || clients.size || !current)) {
           const p = await sample();
-          if (slow) await extras(p);
+          if (slow) await extras(p).catch(() => {
+          });
           if (!running || !media) return;
           if (keyOf(p.track?.ref) !== media.key) return;
           current = frame(p, media, control, off, clock.at());
@@ -5491,9 +5654,11 @@ connect()</script></html>`;
       } catch (e) {
         error = e.message || "等待澜音播放器就绪";
         current = null;
+        if (running) for (const ws of clients) snapshot(ws);
       } finally {
         const status = {
           running: !!running,
+          port: running?.handle.port || null,
           clients: clients.size,
           error,
           title: current?.title || "",
