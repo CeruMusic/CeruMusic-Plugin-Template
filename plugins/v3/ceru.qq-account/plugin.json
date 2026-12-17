@@ -1,0 +1,16 @@
+{
+  "id": "ceru.qq-account",
+  "name": "QQ音乐",
+  "icon": {
+    "type": "preset",
+    "name": "music",
+    "hue": 152
+  },
+  "version": "1.0.0",
+  "description": "澜音 v3 QQ音乐插件（音源 tx）：支持 QQ/微信扫码与自动续期、现在就听推荐与私人漫游电台、64+ 分类歌单广场、巅峰榜、8 档音质与 QMCv2 母带流解密、QRC 逐字歌词、超清原图封面、红心/歌单双向同步、听歌时长回传与听歌报告及小酱 AI 工具",
+  "author": "CeruMusic",
+  "license": "MIT",
+  "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/ceru.qq-account",
+  "sourceCode": "https://github.com/timeshiftsauce/ceru-qqaccount-music",
+  "entry": "plugin.js"
+}
