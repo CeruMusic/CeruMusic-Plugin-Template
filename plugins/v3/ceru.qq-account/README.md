@@ -19,6 +19,7 @@
 - **8 档音质与 QMCv2 流解密**：支持 `128k` 至 `master`（SVIP 臻品母带）解析；加密 `.mflac` / `.mgg` 流通过沙盒流转换器按偏移实时解密，支持任意拖动进度。
 - **QRC 逐字歌词与超清封面**：解析 QRC 逐字时间轴、中文译文与罗马音，注册 `.qrc` 歌词转换器；实现 `tracks.artworkHires` 超清母带原图封面协议及热门/最新评论。
 - **红心/歌单双向同步与听歌时长回传**：支持点红心实时同步至 QQ「我喜欢」、本地与 QQ 自建歌单双向同步；播放时可将听歌记录与时长实时回传至官方统计接口（可在插件设置中关闭），并在「听歌报告」查看今日时长、音力值等级、音乐画像与最近播放。
+- **前台活跃页自动刷新与 0ms 二级页体验**：支持页面在前台可见时按需静默轮询刷新曲库与听歌报告、红心/同步变更即时联动刷新；歌单卡片支持悬停预取（90s SWR 共享缓存）、一键直放与毛玻璃右键快捷菜单，歌单/歌手/专辑/听歌档案二级页 0ms 即时推入并在返回时精准恢复父级滚动位置。
 
 ## 权限、网络与凭据说明
 
@@ -32,7 +33,7 @@
 
 ## 验证记录与反馈
 
-- **已执行验证**：在 Node.js 22 环境下通过 `npm run check:compat`、`npm run typecheck`、`npm run build`、`npm run validate` 及 `npm test`（8 项沙盒契约、回归与真实接口联调测试全部通过，覆盖条件挂载、歌单/榜单/搜索/QRC 歌词、超清原图封面、QMCv2 随机偏移流解密、在听状态同步与听歌时长上报、秒级单位换算、重启后最近播放持久化、收藏游标与本地歌单曲目数探测）；并通过本仓库 `npm test` 静态索引校验。
+- **已执行验证**：在 Node.js 22 环境下通过 `npm run check:compat`、`npm run typecheck`、`npm run build`、`npm run validate` 及 `npm test`（9 项沙盒契约、回归与真实接口联调测试全部通过，覆盖条件挂载、歌单/榜单/搜索/QRC 歌词、超清原图封面、QMCv2 随机偏移流解密、在听状态同步与听歌时长上报、秒级单位换算、重启后最近播放持久化、收藏游标与本地歌单探测，以及前台轮询、90s SWR 跨入口预取缓存、红心失效重验证与 0ms 子页拉取）；并通过本仓库 `npm test` 静态索引校验。
 - **未覆盖范围**：CI 仅执行静态制品与索引校验；真实会员账号扫码登录与 SVIP 母带授权依赖用户在目标桌面端使用个人账号验收。
 - **作者与许可**：作者 `CeruMusic` · `MIT` 许可证 · 第三方开源声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 - **源码与问题反馈**：[timeshiftsauce/ceru-qqaccount-music](https://github.com/timeshiftsauce/ceru-qqaccount-music)（Issues 反馈：`https://github.com/timeshiftsauce/ceru-qqaccount-music/issues`）。
