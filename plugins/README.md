@@ -33,7 +33,7 @@
 | 插件                                              |   版本 | 作者                | 说明                                                                | 源码                                                                         |
 | ------------------------------------------------- | -----: | ------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | [网易云账号](v3/ceru.netease-account/README.md)   |  1.6.4 | CeruMusic           | 宿主账号菜单登录、推荐、歌单、搜索与播放                            | 未提供                                                                       |
-| [QQ音乐](v3/ceru.qq-account/README.md)            |  1.0.4 | CeruMusic           | 扫码登录、现在就听与电台、8 档母带流解密、QRC 歌词、歌单与听歌报告  | [源码仓库](https://github.com/timeshiftsauce/ceru-qqaccount-music)           |
+| [QQ音乐](v3/ceru.qq-account/README.md)            |  1.0.5 | CeruMusic           | 扫码登录、现在就听与电台、8 档母带流解密、QRC 歌词、歌单与听歌报告  | [源码仓库](https://github.com/timeshiftsauce/ceru-qqaccount-music)           |
 | [繁体歌词](v3/ceru.traditional-lyrics/README.md)  |  1.1.0 | 澜音                | OpenCC 简繁歌词转换，保留逐字时间轴与罗马音                         | [源码仓库](https://github.com/timeshiftsauce/ceru-plugin-traditional-lyrics) |
 | [私人漫游 V3](v3/chaochao.roam.v3/README.md)      |  0.7.1 | chaochao × DeepSeek | 跨音源推荐、自动续播和曲风探索                                      | 未提供                                                                       |
 | [波点音乐](v3/lemon.bodian-account/README.md)     |  2.1.0 | lemon               | 账号、音源、歌单同步与私人推荐                                      | 未提供                                                                       |
