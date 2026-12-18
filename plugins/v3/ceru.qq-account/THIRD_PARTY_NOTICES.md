@@ -25,6 +25,16 @@ This CeruMusic v3 plugin (`ceru.qq-account`) is licensed under the MIT License a
 
 ---
 
+## 免责声明 (Disclaimer)
+
+本插件仅用于访问、处理与播放你本人合法获取或拥有合法授权的音频与个人曲库（如本人账号购买、订阅或合法下载的音乐），目的是让这些内容能在你自己的设备上正常聆听与管理。
+
+- 请勿用于绕过付费、批量抓取、传播他人作品或任何侵犯版权的用途。
+- 实时流解密或处理的音频与歌词内容仍受原始版权及平台协议约束，不因传输或格式处理而改变。
+- 使用者需自行承担合规使用责任；项目作者不对任何违规或滥用行为负责。
+
+---
+
 ## MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
