@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "ceru.qq-account",
   name: "QQ音乐",
-  version: "1.0.1",
+  version: "1.0.2",
   author: "CeruMusic",
   license: "MIT",
   description: "澜音 v3 QQ音乐全功能插件（音源 ID: tx）：支持 QQ/微信扫码与 Cookie 登录自动续期、Apple Music 风格「现在就听」推荐与私人漫游电台、6 大维度 64+ 歌单分类广场、巅峰榜排行榜、搜索与分类联想、8 档音质与 QMCv2 臻品母带实时流解密、QRC 逐字歌词/译文/罗马音、热门/最新评论、红心与歌单双向同步、歌手/专辑中心及小酱 AI 扩展工具。",
@@ -211,12 +211,24 @@ exports.manifest = {
         title: "打开 QQ音乐歌单"
       },
       {
+        id: "playlist.prefetch",
+        title: "预热歌单首屏曲目缓存"
+      },
+      {
+        id: "playlist.play",
+        title: "直接播放整张 QQ音乐歌单"
+      },
+      {
         id: "playlist.import.open",
         title: "打开 QQ音乐歌单导入窗口"
       },
       {
         id: "playlist.import.card",
         title: "导入选中歌单到本地"
+      },
+      {
+        id: "track.likeQq",
+        title: "同步单曲到 QQ音乐我喜欢"
       },
       {
         id: "play",
@@ -264,6 +276,10 @@ exports.manifest = {
         title: "读取我的 QQ音乐状态"
       },
       {
+        id: "hub.poll",
+        title: "后台静默刷新当前页面数据"
+      },
+      {
         id: "hub.refreshReport",
         title: "刷新 QQ音乐听歌报告与时长"
       },
@@ -272,12 +288,28 @@ exports.manifest = {
         title: "查看听歌排行档案曲目"
       },
       {
+        id: "hub.fetchProfileCard",
+        title: "快速读取听歌排行档案详情"
+      },
+      {
+        id: "hub.fetchPlaylistTracks",
+        title: "分页读取歌单曲目列表"
+      },
+      {
         id: "hub.exploreArtist",
         title: "查询歌手主页详情"
       },
       {
+        id: "hub.fetchArtistDetail",
+        title: "快速读取歌手详情数据"
+      },
+      {
         id: "hub.exploreAlbum",
         title: "查询专辑完整曲目"
+      },
+      {
+        id: "hub.fetchAlbumDetail",
+        title: "快速读取专辑详情数据"
       },
       {
         id: "hub.searchArtistsAlbums",
@@ -13286,6 +13318,8 @@ const __ceru_entry = (() => {
     const mi = String(date.getMinutes()).padStart(2, "0");
     return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
   }
+  var CATALOG_DETAIL_TTL_MS = 5 * 60 * 1e3;
+  var MAX_CATALOG_DETAIL_CACHE = 48;
   var QqCatalogApi = class {
     constructor(client, pluginId) {
       this.client = client;
@@ -13294,6 +13328,10 @@ const __ceru_entry = (() => {
     client;
     pluginId;
     trackInfoCache = /* @__PURE__ */ new Map();
+    artistDetailCache = /* @__PURE__ */ new Map();
+    inflightArtistDetail = /* @__PURE__ */ new Map();
+    albumDetailCache = /* @__PURE__ */ new Map();
+    inflightAlbumDetail = /* @__PURE__ */ new Map();
     cacheTrack(info) {
       this.trackInfoCache.set(info.songMid, {
         info,
@@ -13797,131 +13835,203 @@ const __ceru_entry = (() => {
         fallbackSummary = searched.artists[0];
         singerMid = fallbackSummary.mid;
       }
-      const [detailResp, songsResp, albumsResp] = await this.client.batchRpc(
-        [
-          {
-            module: "music.musichallSinger.SingerInfoInter",
-            method: "GetSingerDetail",
-            param: {
-              singer_mids: [singerMid],
-              group_singer: 1,
-              wiki_singer: 1,
-              ex_singer: 1,
-              pic: 1,
-              photos: 0
+      const cappedLimit = Math.max(1, Math.min(50, limit || 25));
+      const cacheKey = `${singerMid}:${cappedLimit}`;
+      const cached = this.artistDetailCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        this.artistDetailCache.delete(cacheKey);
+        this.artistDetailCache.set(cacheKey, cached);
+        return cached.value;
+      }
+      if (cached) {
+        this.artistDetailCache.delete(cacheKey);
+      }
+      const existingInflight = this.inflightArtistDetail.get(cacheKey);
+      if (existingInflight) {
+        const res = await existingInflight;
+        operation.signal.throwIfAborted();
+        return res;
+      }
+      const fetchPromise = (async () => {
+        const [detailResp, songsResp, albumsResp] = await this.client.batchRpc(
+          [
+            {
+              module: "music.musichallSinger.SingerInfoInter",
+              method: "GetSingerDetail",
+              param: {
+                singer_mids: [singerMid],
+                group_singer: 1,
+                wiki_singer: 1,
+                ex_singer: 1,
+                pic: 1,
+                photos: 0
+              }
+            },
+            {
+              module: "musichall.song_list_server",
+              method: "GetSingerSongList",
+              param: {
+                singerMid,
+                order: 1,
+                number: cappedLimit,
+                begin: 0
+              }
+            },
+            {
+              module: "music.musichallAlbum.AlbumListServer",
+              method: "GetAlbumList",
+              param: {
+                singerMid,
+                order: 1,
+                number: 18,
+                begin: 0
+              }
             }
-          },
+          ],
           {
-            module: "musichall.song_list_server",
-            method: "GetSingerSongList",
-            param: {
-              singerMid,
-              order: 1,
-              number: Math.max(1, Math.min(50, limit || 25)),
-              begin: 0
-            }
-          },
-          {
-            module: "music.musichallAlbum.AlbumListServer",
-            method: "GetAlbumList",
-            param: {
-              singerMid,
-              order: 1,
-              number: 18,
-              begin: 0
-            }
+            platform: auth.session ? "web" : "webAnon",
+            session: auth.session,
+            credential: auth.credential,
+            operation
           }
-        ],
-        {
-          platform: auth.session ? "web" : "webAnon",
-          session: auth.session,
-          credential: auth.credential,
-          operation
+        );
+        const singerNode = asArray(detailResp?.data?.singer_list)[0];
+        const basic = singerNode?.basic_info || {};
+        const ex = singerNode?.ex_info || {};
+        const artist = {
+          id: Number(basic.singer_id || fallbackSummary?.id || 0),
+          mid: singerMid,
+          name: decodeHtmlEntities(String(basic.name || fallbackSummary?.name || singerMid).trim()) || singerMid,
+          avatarUrl: ensureHttpsUrl(singerNode?.pic?.pic || fallbackSummary?.avatarUrl || "") || buildSingerAvatarUrl(singerMid, 500),
+          songCount: Number(songsResp?.data?.totalNum || fallbackSummary?.songCount || 0),
+          albumCount: Number(albumsResp?.data?.total || fallbackSummary?.albumCount || 0),
+          description: decodeHtmlEntities(String(ex.desc || "").trim()) || void 0
+        };
+        const topTracks = [];
+        for (const row of asArray(songsResp?.data?.songList)) {
+          const info = normalizeQqSong(row?.songInfo || row);
+          if (info) {
+            this.cacheTrack(info);
+            topTracks.push(info);
+          }
         }
-      );
-      const singerNode = asArray(detailResp?.data?.singer_list)[0];
-      const basic = singerNode?.basic_info || {};
-      const ex = singerNode?.ex_info || {};
-      const artist = {
-        id: Number(basic.singer_id || fallbackSummary?.id || 0),
-        mid: singerMid,
-        name: decodeHtmlEntities(String(basic.name || fallbackSummary?.name || singerMid).trim()) || singerMid,
-        avatarUrl: ensureHttpsUrl(singerNode?.pic?.pic || fallbackSummary?.avatarUrl || "") || buildSingerAvatarUrl(singerMid, 500),
-        songCount: Number(songsResp?.data?.totalNum || fallbackSummary?.songCount || 0),
-        albumCount: Number(albumsResp?.data?.total || fallbackSummary?.albumCount || 0),
-        description: decodeHtmlEntities(String(ex.desc || "").trim()) || void 0
-      };
-      const topTracks = [];
-      for (const row of asArray(songsResp?.data?.songList)) {
-        const info = normalizeQqSong(row?.songInfo || row);
-        if (info) {
-          this.cacheTrack(info);
-          topTracks.push(info);
+        const albums = asArray(albumsResp?.data?.albumList).map(normalizeAlbumSummary).filter((x2) => x2 !== null);
+        const value = { artist, topTracks, albums };
+        if (this.artistDetailCache.size >= MAX_CATALOG_DETAIL_CACHE) {
+          const oldest = this.artistDetailCache.keys().next().value;
+          if (oldest) this.artistDetailCache.delete(oldest);
+        }
+        this.artistDetailCache.set(cacheKey, {
+          value,
+          expiresAt: Date.now() + CATALOG_DETAIL_TTL_MS
+        });
+        return value;
+      })();
+      this.inflightArtistDetail.set(cacheKey, fetchPromise);
+      try {
+        return await fetchPromise;
+      } finally {
+        if (this.inflightArtistDetail.get(cacheKey) === fetchPromise) {
+          this.inflightArtistDetail.delete(cacheKey);
         }
       }
-      const albums = asArray(albumsResp?.data?.albumList).map(normalizeAlbumSummary).filter((x2) => x2 !== null);
-      return { artist, topTracks, albums };
     }
     async getAlbumDetail(albumMidOrId, page, limit, auth, operation) {
       const clean = albumMidOrId.trim();
       if (!clean) return null;
       const isNumeric = /^\d+$/.test(clean);
-      const begin = Math.max(0, (Math.max(1, page) - 1) * Math.max(1, limit || 50));
+      const normalizedPage = Math.max(1, page);
       const num = Math.max(1, Math.min(100, limit || 50));
-      const [infoResp, songsResp] = await this.client.batchRpc(
-        [
-          {
-            module: "music.musichallAlbum.AlbumInfoServer",
-            method: "GetAlbumDetail",
-            param: isNumeric ? { albumId: Number(clean) } : { albumMId: clean }
-          },
-          {
-            module: "music.musichallAlbum.AlbumSongList",
-            method: "GetAlbumSongList",
-            param: {
-              ...isNumeric ? { albumId: Number(clean) } : { albumMid: clean },
-              begin,
-              num
+      const begin = Math.max(0, (normalizedPage - 1) * num);
+      const cacheKey = `${clean}:${normalizedPage}:${num}`;
+      const cached = this.albumDetailCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        this.albumDetailCache.delete(cacheKey);
+        this.albumDetailCache.set(cacheKey, cached);
+        return cached.value;
+      }
+      if (cached) {
+        this.albumDetailCache.delete(cacheKey);
+      }
+      const existingInflight = this.inflightAlbumDetail.get(cacheKey);
+      if (existingInflight) {
+        const res = await existingInflight;
+        operation.signal.throwIfAborted();
+        return res;
+      }
+      const fetchPromise = (async () => {
+        const [infoResp, songsResp] = await this.client.batchRpc(
+          [
+            {
+              module: "music.musichallAlbum.AlbumInfoServer",
+              method: "GetAlbumDetail",
+              param: isNumeric ? { albumId: Number(clean) } : { albumMId: clean }
+            },
+            {
+              module: "music.musichallAlbum.AlbumSongList",
+              method: "GetAlbumSongList",
+              param: {
+                ...isNumeric ? { albumId: Number(clean) } : { albumMid: clean },
+                begin,
+                num
+              }
             }
+          ],
+          {
+            platform: auth.session ? "web" : "webAnon",
+            session: auth.session,
+            credential: auth.credential,
+            operation
           }
-        ],
-        {
-          platform: auth.session ? "web" : "webAnon",
-          session: auth.session,
-          credential: auth.credential,
-          operation
+        );
+        const basic = infoResp?.data?.basicInfo || {};
+        const singers = asArray(infoResp?.data?.singer?.singerList);
+        const albumMid = String(basic.albumMid || (!isNumeric ? clean : "")).trim();
+        const album = {
+          id: Number(basic.albumID || (isNumeric ? clean : 0)),
+          mid: albumMid,
+          title: decodeHtmlEntities(String(basic.albumName || "未知专辑").trim()),
+          artistName: decodeHtmlEntities(
+            singers.map((s) => s?.name || s?.title).filter(Boolean).join(" / ")
+          ),
+          artistMid: String(singers[0]?.mid || "").trim() || void 0,
+          artworkUrl: buildAlbumCoverUrl(albumMid, 500),
+          releaseDate: String(basic.publishDate || "").trim() || void 0,
+          company: decodeHtmlEntities(String(infoResp?.data?.company?.name || "").trim()) || void 0,
+          description: decodeHtmlEntities(String(basic.desc || "").trim()) || void 0,
+          songCount: Number(songsResp?.data?.totalNum || 0)
+        };
+        const tracks = [];
+        for (const row of asArray(songsResp?.data?.songList)) {
+          const info = normalizeQqSong(row?.songInfo || row);
+          if (info) {
+            this.cacheTrack(info);
+            tracks.push(info);
+          }
         }
-      );
-      const basic = infoResp?.data?.basicInfo || {};
-      const singers = asArray(infoResp?.data?.singer?.singerList);
-      const albumMid = String(basic.albumMid || (!isNumeric ? clean : "")).trim();
-      const album = {
-        id: Number(basic.albumID || (isNumeric ? clean : 0)),
-        mid: albumMid,
-        title: decodeHtmlEntities(String(basic.albumName || "未知专辑").trim()),
-        artistName: decodeHtmlEntities(
-          singers.map((s) => s?.name || s?.title).filter(Boolean).join(" / ")
-        ),
-        artistMid: String(singers[0]?.mid || "").trim() || void 0,
-        artworkUrl: buildAlbumCoverUrl(albumMid, 500),
-        releaseDate: String(basic.publishDate || "").trim() || void 0,
-        company: decodeHtmlEntities(String(infoResp?.data?.company?.name || "").trim()) || void 0,
-        description: decodeHtmlEntities(String(basic.desc || "").trim()) || void 0,
-        songCount: Number(songsResp?.data?.totalNum || 0)
-      };
-      const tracks = [];
-      for (const row of asArray(songsResp?.data?.songList)) {
-        const info = normalizeQqSong(row?.songInfo || row);
-        if (info) {
-          this.cacheTrack(info);
-          tracks.push(info);
+        const value = {
+          album,
+          tracks,
+          total: Number(songsResp?.data?.totalNum || tracks.length)
+        };
+        if (this.albumDetailCache.size >= MAX_CATALOG_DETAIL_CACHE) {
+          const oldest = this.albumDetailCache.keys().next().value;
+          if (oldest) this.albumDetailCache.delete(oldest);
+        }
+        this.albumDetailCache.set(cacheKey, {
+          value,
+          expiresAt: Date.now() + CATALOG_DETAIL_TTL_MS
+        });
+        return value;
+      })();
+      this.inflightAlbumDetail.set(cacheKey, fetchPromise);
+      try {
+        return await fetchPromise;
+      } finally {
+        if (this.inflightAlbumDetail.get(cacheKey) === fetchPromise) {
+          this.inflightAlbumDetail.delete(cacheKey);
         }
       }
-      return {
-        album,
-        tracks,
-        total: Number(songsResp?.data?.totalNum || tracks.length)
-      };
     }
     async getSongComments(songInput, sort, page, limit, auth, operation) {
       const pageNum = Math.max(1, Number(page) || 1);
@@ -15453,6 +15563,8 @@ ${commXml}\r
   };
 
   // src/api/playlist.ts
+  var PLAYLIST_FIRST_PAGE_TTL_MS = 9e4;
+  var MAX_FIRST_PAGE_CACHE_ENTRIES = 64;
   var CURATED_HOT_CATEGORY_IDS = /* @__PURE__ */ new Set([
     6,
     // 流行
@@ -15494,6 +15606,33 @@ ${commXml}\r
     pluginId;
     cachedCategories = null;
     cachedCharts = null;
+    firstPageCache = /* @__PURE__ */ new Map();
+    inflightFirstPage = /* @__PURE__ */ new Map();
+    cacheEpochs = /* @__PURE__ */ new Map();
+    invalidatePlaylistCache(idOrDir) {
+      if (!idOrDir) {
+        this.firstPageCache.clear();
+        for (const k of this.cacheEpochs.keys()) {
+          this.cacheEpochs.set(k, (this.cacheEpochs.get(k) || 0) + 1);
+        }
+        this.cacheEpochs.set("*", (this.cacheEpochs.get("*") || 0) + 1);
+        return;
+      }
+      const clean = idOrDir.trim();
+      const suffix = `:${clean}`;
+      for (const key of this.firstPageCache.keys()) {
+        if (key.endsWith(suffix)) {
+          this.firstPageCache.delete(key);
+        }
+      }
+      this.cacheEpochs.set(clean, (this.cacheEpochs.get(clean) || 0) + 1);
+    }
+    hasFirstPageCached(idOrDir, uin) {
+      const clean = idOrDir.trim();
+      const key = `${String(uin || "").replace(/^o+/i, "").trim() || "guest"}:${clean}`;
+      const hit = this.firstPageCache.get(key);
+      return Boolean(hit && hit.expiresAt > Date.now());
+    }
     /**
      * Resolves a user-supplied QQ Music playlist ID, URL, share text, or short link (`c6.y.qq.com` / `c.y.qq.com`)
      * into either `'dir:201'` (liked songs directory) or a canonical numeric `disstid` string.
@@ -15757,6 +15896,31 @@ ${commXml}\r
         ...items.length > 0 && from + rawList.length < total ? { nextCursor: String(page + 1) } : {}
       };
     }
+    applyPlaylistOverlay(cached, refData) {
+      const preCover = ensureHttpsUrl(String(refData.artworkUrl || refData.cover || "").trim());
+      const preTitle = decodeHtmlEntities(String(refData.name || refData.title || "").trim());
+      const preAuthor = decodeHtmlEntities(String(refData.author || "").trim());
+      const preDesc = decodeHtmlEntities(String(refData.description || "").trim());
+      const preCount = Math.max(0, Number(refData.trackCount || 0) || 0);
+      const playlist = cached.playlist ? { ...cached.playlist } : {};
+      if (preCover && !playlist.artworkUrl) {
+        playlist.artworkUrl = preCover;
+      }
+      if (preAuthor && !playlist.author) {
+        playlist.author = preAuthor;
+      }
+      if (preDesc && !playlist.description) {
+        playlist.description = preDesc;
+      }
+      if (preCount > 0 && !playlist.trackCount) {
+        playlist.trackCount = preCount;
+      }
+      return {
+        ...cached,
+        name: cached.name || preTitle,
+        playlist
+      };
+    }
     /**
      * Fetches paginated playlist tracks (`CgiGetDiss`, 100 tracks/page) supporting:
      * - Public / collected / AI playlists by integer `disstid`
@@ -15778,38 +15942,43 @@ ${commXml}\r
       if (!isFavDir && (!Number.isSafeInteger(disstidNum) || disstidNum <= 0)) {
         throw new QqApiError("INVALID_INPUT", "无效的 QQ音乐歌单 ID");
       }
-      const param = {
-        disstid: disstidNum,
-        // MUST be JSON integer to avoid code 10004!
-        dirid: isFavDir ? FAVORITES_DIR_ID : Number(refData.dirId || 0),
-        tag: 1,
-        song_begin: songBegin,
-        song_num: limit,
-        userinfo: 1,
-        orderlist: 1,
-        onlysonglist: page > 1 ? 1 : 0,
-        ...isFavDir && auth.session?.encryptUin ? { enc_host_uin: auth.session.encryptUin } : {}
-      };
-      let data;
-      try {
-        data = await this.client.rpc(
-          {
-            module: "music.srfDissInfo.DissInfo",
-            method: "CgiGetDiss",
-            param
-          },
-          {
-            // Attach Web credentials when signed in (required for AI playlists disstype=3 & private playlists),
-            // and Android guest profile when signed out!
-            platform: auth.session?.musickey ? "web" : "android",
-            session: auth.session,
-            credential: auth.credential,
-            operation
-          }
-        );
-      } catch (error) {
-        operation.signal.throwIfAborted();
-        if (auth.session && !isFavDir) {
+      const targetToken = isFavDir ? "dir:201" : String(disstidNum);
+      const cleanUin = String(auth.session?.uin || "").replace(/^o+/i, "").trim() || "guest";
+      const cacheKey = `${cleanUin}:${targetToken}`;
+      const cacheable = page === 1 && limit === 100 && !options?.accountScopedTracks;
+      if (cacheable) {
+        const cached = this.firstPageCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          this.firstPageCache.delete(cacheKey);
+          this.firstPageCache.set(cacheKey, cached);
+          return this.applyPlaylistOverlay(cached.result, refData);
+        }
+        if (cached) {
+          this.firstPageCache.delete(cacheKey);
+        }
+        const existingInflight = this.inflightFirstPage.get(cacheKey);
+        if (existingInflight) {
+          const res = await existingInflight;
+          operation.signal.throwIfAborted();
+          return this.applyPlaylistOverlay(res, refData);
+        }
+      }
+      const epochAtStart = (this.cacheEpochs.get(targetToken) || 0) + (this.cacheEpochs.get("*") || 0);
+      const fetchPromise = (async () => {
+        const param = {
+          disstid: disstidNum,
+          // MUST be JSON integer to avoid code 10004!
+          dirid: isFavDir ? FAVORITES_DIR_ID : Number(refData.dirId || 0),
+          tag: 1,
+          song_begin: songBegin,
+          song_num: limit,
+          userinfo: 1,
+          orderlist: 1,
+          onlysonglist: page > 1 ? 1 : 0,
+          ...isFavDir && auth.session?.encryptUin ? { enc_host_uin: auth.session.encryptUin } : {}
+        };
+        let data;
+        try {
           data = await this.client.rpc(
             {
               module: "music.srfDissInfo.DissInfo",
@@ -15817,57 +15986,105 @@ ${commXml}\r
               param
             },
             {
-              platform: "android",
+              // Attach Web credentials when signed in (required for AI playlists disstype=3 & private playlists),
+              // and Android guest profile when signed out!
+              platform: auth.session?.musickey ? "web" : "android",
+              session: auth.session,
+              credential: auth.credential,
               operation
             }
           );
-        } else {
-          throw error;
+        } catch (error) {
+          operation.signal.throwIfAborted();
+          if (auth.session && !isFavDir) {
+            data = await this.client.rpc(
+              {
+                module: "music.srfDissInfo.DissInfo",
+                method: "CgiGetDiss",
+                param
+              },
+              {
+                platform: "android",
+                operation
+              }
+            );
+          } else {
+            throw error;
+          }
+        }
+        const dirinfo = data?.dirinfo || {};
+        const rawSongs = asArray3(data?.songlist);
+        const declaredTotal = Math.max(
+          0,
+          Number(data?.total_song_num ?? dirinfo?.songnum ?? refData.trackCount ?? 0)
+        );
+        const hasMoreFlag = data?.hasmore !== void 0 ? Number(data.hasmore) > 0 : void 0;
+        const seen = /* @__PURE__ */ new Set();
+        const items = [];
+        const hubTracks = [];
+        for (const raw of rawSongs) {
+          const info = normalizeQqSong(raw);
+          if (!info || seen.has(info.songMid)) continue;
+          seen.add(info.songMid);
+          this.catalog.cacheTrack(info);
+          items.push(
+            toMusicTrack(this.pluginId, info, {
+              accountScoped: options?.accountScopedTracks,
+              connectionId: options?.connectionId
+            })
+          );
+          hubTracks.push(toSerializedHubTrack(this.pluginId, info));
+        }
+        const hasNextPage = rawSongs.length > 0 && (hasMoreFlag !== void 0 ? hasMoreFlag : declaredTotal > 0 ? songBegin + rawSongs.length < declaredTotal : rawSongs.length >= limit);
+        const title = decodeHtmlEntities(
+          String(dirinfo?.title || refData.name || refData.title || (isFavDir ? "我喜欢" : "")).trim()
+        ) || `QQ音乐歌单 ${resolvedId}`;
+        const artworkUrl = ensureHttpsUrl(
+          refData.artworkUrl || refData.cover || dirinfo?.picurl || dirinfo?.picurl2 || items[0]?.metadata.artworkUrl || ""
+        );
+        const author = decodeHtmlEntities(
+          String(dirinfo?.creator?.nick || dirinfo?.creator?.name || refData.author || "").trim()
+        );
+        const description = decodeHtmlEntities(
+          String(dirinfo?.desc || refData.description || "").trim()
+        );
+        const pageResult = {
+          name: title,
+          items,
+          hubTracks,
+          playlist: {
+            trackCount: declaredTotal || songBegin + items.length,
+            ...artworkUrl ? { artworkUrl } : {},
+            ...author ? { author } : {},
+            ...description ? { description } : {}
+          },
+          ...declaredTotal > 0 ? { totalEstimate: declaredTotal } : {},
+          ...hasNextPage ? { nextCursor: String(page + 1) } : {}
+        };
+        const epochAfter = (this.cacheEpochs.get(targetToken) || 0) + (this.cacheEpochs.get("*") || 0);
+        if (cacheable && epochAfter === epochAtStart) {
+          if (this.firstPageCache.size >= MAX_FIRST_PAGE_CACHE_ENTRIES) {
+            const oldest = this.firstPageCache.keys().next().value;
+            if (oldest) this.firstPageCache.delete(oldest);
+          }
+          this.firstPageCache.set(cacheKey, {
+            result: pageResult,
+            expiresAt: Date.now() + PLAYLIST_FIRST_PAGE_TTL_MS
+          });
+        }
+        return pageResult;
+      })();
+      if (cacheable) {
+        this.inflightFirstPage.set(cacheKey, fetchPromise);
+        try {
+          return await fetchPromise;
+        } finally {
+          if (this.inflightFirstPage.get(cacheKey) === fetchPromise) {
+            this.inflightFirstPage.delete(cacheKey);
+          }
         }
       }
-      const dirinfo = data?.dirinfo || {};
-      const rawSongs = asArray3(data?.songlist);
-      const declaredTotal = Math.max(0, Number(data?.total_song_num ?? dirinfo?.songnum ?? refData.trackCount ?? 0));
-      const hasMoreFlag = data?.hasmore !== void 0 ? Number(data.hasmore) > 0 : void 0;
-      const seen = /* @__PURE__ */ new Set();
-      const items = [];
-      for (const raw of rawSongs) {
-        const info = normalizeQqSong(raw);
-        if (!info || seen.has(info.songMid)) continue;
-        seen.add(info.songMid);
-        this.catalog.cacheTrack(info);
-        items.push(
-          toMusicTrack(this.pluginId, info, {
-            accountScoped: options?.accountScopedTracks,
-            connectionId: options?.connectionId
-          })
-        );
-      }
-      const hasNextPage = rawSongs.length > 0 && (hasMoreFlag !== void 0 ? hasMoreFlag : declaredTotal > 0 ? songBegin + rawSongs.length < declaredTotal : rawSongs.length >= limit);
-      const title = decodeHtmlEntities(
-        String(dirinfo?.title || refData.name || refData.title || (isFavDir ? "我喜欢" : "")).trim()
-      ) || `QQ音乐歌单 ${resolvedId}`;
-      const artworkUrl = ensureHttpsUrl(
-        refData.artworkUrl || refData.cover || dirinfo?.picurl || dirinfo?.picurl2 || items[0]?.metadata.artworkUrl || ""
-      );
-      const author = decodeHtmlEntities(
-        String(dirinfo?.creator?.nick || dirinfo?.creator?.name || refData.author || "").trim()
-      );
-      const description = decodeHtmlEntities(
-        String(dirinfo?.desc || refData.description || "").trim()
-      );
-      return {
-        name: title,
-        items,
-        playlist: {
-          trackCount: declaredTotal || songBegin + items.length,
-          ...artworkUrl ? { artworkUrl } : {},
-          ...author ? { author } : {},
-          ...description ? { description } : {}
-        },
-        ...declaredTotal > 0 ? { totalEstimate: declaredTotal } : {},
-        ...hasNextPage ? { nextCursor: String(page + 1) } : {}
-      };
+      return fetchPromise;
     }
     // ==================== Leaderboards / Charts ====================
     async listCharts(operation) {
@@ -17027,7 +17244,14 @@ ${commXml}\r
     };
     const hiresCoverCache = /* @__PURE__ */ new Map();
     let cachedUserPlaylists = [];
+    let lastPlaylistsSyncAt = 0;
+    let inflightPlaylistsPromise = null;
     let cachedListeningReport;
+    let lastReportSyncAt = 0;
+    let inflightReportPromise = null;
+    const profileCardDetailCache = /* @__PURE__ */ new Map();
+    let silentPlaylistsTimer = null;
+    let silentReportTimer = null;
     let hubState = {
       signedIn: false,
       radio: radioController.snapshot(),
@@ -17072,6 +17296,106 @@ ${commXml}\r
         deadlineAt: Date.now() + 6e4,
         signal: new AbortController().signal
       };
+    }
+    function invalidatePlaylistCachesForDiff(prevList, nextList) {
+      if (!prevList.length) return;
+      const prevMap = /* @__PURE__ */ new Map();
+      for (const item of prevList) {
+        prevMap.set(item.isFavoriteDir ? "dir:201" : item.id, item);
+      }
+      const nextMap = /* @__PURE__ */ new Map();
+      for (const item of nextList) {
+        const key = item.isFavoriteDir ? "dir:201" : item.id;
+        nextMap.set(key, item);
+        const prev = prevMap.get(key);
+        if (!prev || prev.trackCount !== item.trackCount || prev.name !== item.name) {
+          playlistApi.invalidatePlaylistCache(key);
+        }
+      }
+      for (const key of prevMap.keys()) {
+        if (!nextMap.has(key)) {
+          playlistApi.invalidatePlaylistCache(key);
+        }
+      }
+    }
+    function prewarmFavoritePlaylist(uin) {
+      if (!uin || playlistApi.hasFirstPageCached("dir:201", uin)) return;
+      const op = systemOperation();
+      void authManager.withAuthRetry(
+        op,
+        false,
+        (auth) => playlistApi.getPlaylistTracks("dir:201", void 0, 100, auth, op)
+      ).catch(() => null);
+    }
+    async function syncUserPlaylistsCached(op, force = false, interactive = false, uin) {
+      if (!force && cachedUserPlaylists.length > 0 && Date.now() - lastPlaylistsSyncAt <= 15e3) {
+        return cachedUserPlaylists;
+      }
+      if (inflightPlaylistsPromise) {
+        return inflightPlaylistsPromise;
+      }
+      const task = authManager.withAuthRetry(op, interactive, (a) => libraryApi.listUserPlaylists(a, op)).then((nextList) => {
+        invalidatePlaylistCachesForDiff(cachedUserPlaylists, nextList);
+        cachedUserPlaylists = nextList;
+        lastPlaylistsSyncAt = Date.now();
+        prewarmFavoritePlaylist(uin);
+        return nextList;
+      }).catch(() => cachedUserPlaylists).finally(() => {
+        if (inflightPlaylistsPromise === task) {
+          inflightPlaylistsPromise = null;
+        }
+      });
+      inflightPlaylistsPromise = task;
+      return task;
+    }
+    async function syncListeningReportCached(op, force = false, interactive = false) {
+      if (!force && cachedListeningReport && Date.now() - lastReportSyncAt <= 15e3) {
+        return cachedListeningReport;
+      }
+      if (inflightReportPromise) {
+        return inflightReportPromise;
+      }
+      const task = authManager.withAuthRetry(op, interactive, (a) => listeningService.fetchListeningReport(a, op)).then((next) => {
+        const prevActiveDetail = cachedListeningReport?.activeProfileDetail;
+        const merged = prevActiveDetail ? { ...next, activeProfileDetail: prevActiveDetail } : next;
+        cachedListeningReport = merged;
+        lastReportSyncAt = Date.now();
+        return merged;
+      }).catch((err2) => {
+        if (interactive) throw err2;
+        return cachedListeningReport;
+      }).finally(() => {
+        if (inflightReportPromise === task) {
+          inflightReportPromise = null;
+        }
+      });
+      inflightReportPromise = task;
+      return task;
+    }
+    function scheduleSilentPlaylistsRefresh(delayMs = 700) {
+      if (!hubState.signedIn) return;
+      if (silentPlaylistsTimer) clearTimeout(silentPlaylistsTimer);
+      silentPlaylistsTimer = setTimeout(() => {
+        silentPlaylistsTimer = null;
+        if (!hubState.signedIn) return;
+        void refreshHubState(systemOperation(), {}, { forcePlaylists: true, silent: true }).catch(
+          () => {
+          }
+        );
+      }, delayMs);
+    }
+    function scheduleSilentReportRefresh(delayMs = 1200) {
+      if (!hubState.signedIn) return;
+      if (hubState.activeTab !== "report" && !cachedListeningReport) return;
+      if (silentReportTimer) clearTimeout(silentReportTimer);
+      silentReportTimer = setTimeout(() => {
+        silentReportTimer = null;
+        if (!hubState.signedIn) return;
+        void refreshHubState(systemOperation(), {}, { forceReport: true, silent: true }).catch(
+          () => {
+          }
+        );
+      }, delayMs);
     }
     async function publishLoginModalState(patch) {
       loginCustomState = { ...loginCustomState, ...patch };
@@ -17154,25 +17478,39 @@ ${commXml}\r
       const signedIn = !!authCtx.session?.musickey;
       let currentPlaying;
       const permStatus = (await ctx.permissions.query({ key: PERMISSION_KEYS.PLAYER_READ })).status;
-      const canReadPlayer = permStatus === "granted" || options?.interactive === true && permStatus !== "denied";
+      const canReadPlayer = permStatus === "granted" || !options?.silent && options?.interactive === true && permStatus !== "denied";
       if (canReadPlayer) {
         const playerState = await ctx.player.getState({ permissionKey: PERMISSION_KEYS.PLAYER_READ, operation: op }).catch(() => null);
         currentPlaying = buildCurrentPlayingInfo(playerState?.track);
       }
-      if (signedIn && (!cachedUserPlaylists.length || patch?.qqPlaylists !== void 0)) {
-        cachedUserPlaylists = patch?.qqPlaylists ?? await authManager.withAuthRetry(op, false, (a) => libraryApi.listUserPlaylists(a, op)).catch(() => cachedUserPlaylists);
-      } else if (!signedIn) {
+      if (signedIn) {
+        if (patch?.qqPlaylists !== void 0) {
+          invalidatePlaylistCachesForDiff(cachedUserPlaylists, patch.qqPlaylists);
+          cachedUserPlaylists = patch.qqPlaylists;
+          lastPlaylistsSyncAt = Date.now();
+        } else {
+          await syncUserPlaylistsCached(
+            op,
+            Boolean(options?.forcePlaylists),
+            false,
+            authCtx.session?.uin
+          );
+        }
+      } else {
         cachedUserPlaylists = [];
+        lastPlaylistsSyncAt = 0;
       }
       if (!signedIn) {
         cachedListeningReport = void 0;
-      } else if ((patch?.activeTab ?? hubState.activeTab) === "report") {
+        lastReportSyncAt = 0;
+      } else if ((patch?.activeTab ?? hubState.activeTab) === "report" || options?.forceReport) {
         if (patch?.listeningReport === void 0) {
           await flushActiveListeningCheckpoint(op, 10).catch(() => {
           });
-        }
-        if (!cachedListeningReport && patch?.listeningReport === void 0) {
-          cachedListeningReport = await authManager.withAuthRetry(op, false, (a) => listeningService.fetchListeningReport(a, op)).catch(() => void 0);
+          await syncListeningReportCached(op, Boolean(options?.forceReport), false);
+        } else {
+          cachedListeningReport = patch.listeningReport;
+          lastReportSyncAt = Date.now();
         }
       }
       const localPlaylists = await syncService.listCeruPlaylists(op, { interactive: Boolean(options?.ensureLibraryRead) }).catch(() => []);
@@ -17351,11 +17689,12 @@ ${commXml}\r
             return playlistApi.listByCategory(categoryRef, cursor, op);
           },
           async get(playlistRef, cursor, op) {
-            return authManager.withAuthRetry(
+            const { hubTracks: _hubTracks, ...page } = await authManager.withAuthRetry(
               op,
               false,
               (auth) => playlistApi.getPlaylistTracks(playlistRef, cursor, 100, auth, op)
             );
+            return page;
           }
         },
         charts: {
@@ -17546,8 +17885,12 @@ ${commXml}\r
         async logout(account, op) {
           await authManager.removeConnection(account.id, account.credential, op);
           recommendService.invalidate();
+          playlistApi.invalidatePlaylistCache();
+          profileCardDetailCache.clear();
           cachedUserPlaylists = [];
+          lastPlaylistsSyncAt = 0;
           cachedListeningReport = void 0;
+          lastReportSyncAt = 0;
           void radioController.stop(false, op).catch(() => {
           });
           void ctx.entries.invalidate().catch(() => {
@@ -17558,7 +17901,7 @@ ${commXml}\r
     ctx.effects.add(
       ctx.playlistImporters.register(IMPORTER_ID, {
         async getTracks(request, op) {
-          return authManager.withAuthRetry(
+          const { hubTracks: _hubTracks, ...page } = await authManager.withAuthRetry(
             op,
             false,
             (auth) => playlistApi.getPlaylistTracks(
@@ -17569,6 +17912,7 @@ ${commXml}\r
               op
             )
           );
+          return page;
         }
       })
     );
@@ -17641,7 +17985,10 @@ ${commXml}\r
               ref.data,
               !!op.input.liked,
               systemOperation()
-            );
+            ).then(() => {
+              playlistApi.invalidatePlaylistCache("dir:201");
+              scheduleSilentPlaylistsRefresh(600);
+            });
           })
         );
       } catch (error) {
@@ -17654,8 +18001,12 @@ ${commXml}\r
       ctx.events.on("account.changed", (event) => {
         if (event?.accountId && event.accountId !== ACCOUNT_ID) return;
         recommendService.invalidate();
+        playlistApi.invalidatePlaylistCache();
+        profileCardDetailCache.clear();
         cachedUserPlaylists = [];
+        lastPlaylistsSyncAt = 0;
         cachedListeningReport = void 0;
+        lastReportSyncAt = 0;
         void ctx.entries.invalidate().catch(() => {
         });
         void refreshHubState(systemOperation()).catch(() => {
@@ -17670,8 +18021,12 @@ ${commXml}\r
       ctx.events.on("account.expired", (event) => {
         if (event?.accountId && event.accountId !== ACCOUNT_ID) return;
         recommendService.invalidate();
+        playlistApi.invalidatePlaylistCache();
+        profileCardDetailCache.clear();
         cachedUserPlaylists = [];
+        lastPlaylistsSyncAt = 0;
         cachedListeningReport = void 0;
+        lastReportSyncAt = 0;
         void ctx.entries.invalidate().catch(() => {
         });
         void refreshHubState(systemOperation()).catch(() => {
@@ -17682,6 +18037,26 @@ ${commXml}\r
         });
       })
     );
+    if (ctx.events && typeof ctx.events.on === "function") {
+      try {
+        ctx.effects.add(
+          ctx.events.on("favorites.changed", (event) => {
+            const track = event?.track;
+            const source = track?.ref?.providerId ?? track?.source;
+            if (!track || source === PROVIDER_ID) {
+              playlistApi.invalidatePlaylistCache("dir:201");
+              scheduleSilentPlaylistsRefresh(900);
+            }
+          })
+        );
+        ctx.effects.add(
+          ctx.events.on("library.changed", () => {
+            scheduleSilentPlaylistsRefresh(800);
+          })
+        );
+      } catch {
+      }
+    }
     const recentPlaybackLookup = /* @__PURE__ */ new Map();
     const snapshotByMid = /* @__PURE__ */ new Map();
     let lastActiveTxPlayback = null;
@@ -17760,6 +18135,8 @@ ${commXml}\r
       const { info, songId } = await resolveTrackInfoAndId(matched, op);
       if (info && authCtx.session.uin) {
         listeningService.recordLocalRecentTrack(authCtx.session.uin, info);
+        lastReportSyncAt = 0;
+        scheduleSilentReportRefresh(1200);
       }
       if (songId <= 0) return;
       await authManager.withAuthRetry(
@@ -17822,7 +18199,8 @@ ${commXml}\r
       void publishSettingsViewState(op).catch(() => {
       });
       if (ok) {
-        cachedListeningReport = void 0;
+        lastReportSyncAt = 0;
+        scheduleSilentReportRefresh(1200);
       }
       return ok;
     }
@@ -18311,30 +18689,14 @@ ${commXml}\r
       });
       return st;
     });
-    registerAction("library.refresh", async (_input, op) => {
-      cachedUserPlaylists = await authManager.withAuthRetry(
-        op,
-        true,
-        (auth) => libraryApi.listUserPlaylists(auth, op)
-      );
-      return { count: cachedUserPlaylists.length };
-    });
-    registerAction("library.syncFavorites", async (input, op) => {
-      const removeStale = Boolean(input?.removeStale);
-      const result = await syncService.syncFavoritesToLocal({ removeStale }, op);
-      const msg = result.skippedRemoval ? `已同步 QQ「我喜欢」：新增 ${result.addedToLocal} 首（远端分页未完全拉取，已跳过删除以保护本地收藏）` : removeStale ? `已镜像同步 QQ「我喜欢」：新增 ${result.addedToLocal} 首，清理 ${result.removedFromLocal} 首` : `已增量同步 QQ「我喜欢」（共 ${result.remoteTotal} 首）：补入本地 ${result.addedToLocal} 首`;
-      void ctx.ui.toast({ level: "success", message: msg }).catch(() => {
-      });
-      await refreshHubState(op, { lastSyncSummary: msg }).catch(() => {
-      });
-      return { ...result, message: msg };
-    });
-    registerAction("playlist.open", async (input) => {
+    function buildPlaylistRefFromInput(input) {
       const ref = input?.ref;
       const id = String(ref?.id || input?.id || "").trim();
       if (!id) throw new Error("歌单引用无效");
       const existingData = ref?.data && typeof ref.data === "object" && !Array.isArray(ref.data) ? ref.data : {};
-      const cover = String(input?.cover || input?.artworkUrl || existingData.artworkUrl || existingData.cover || "").trim();
+      const cover = String(
+        input?.cover || input?.artworkUrl || existingData.artworkUrl || existingData.cover || ""
+      ).trim();
       const title = String(input?.title || input?.name || existingData.name || existingData.title || "").trim();
       const author = String(input?.author || existingData.author || "").trim();
       const description = String(input?.description || existingData.description || "").trim();
@@ -18364,6 +18726,71 @@ ${commXml}\r
           ...trackCount > 0 ? { trackCount, total: trackCount } : {}
         }
       };
+      return { id, targetRef, details };
+    }
+    registerAction("library.refresh", async (_input, op) => {
+      playlistApi.invalidatePlaylistCache();
+      cachedUserPlaylists = await authManager.withAuthRetry(
+        op,
+        true,
+        (auth) => libraryApi.listUserPlaylists(auth, op)
+      );
+      lastPlaylistsSyncAt = Date.now();
+      await refreshHubState(op, { qqPlaylists: cachedUserPlaylists }).catch(() => {
+      });
+      return { count: cachedUserPlaylists.length };
+    });
+    registerAction("library.syncFavorites", async (input, op) => {
+      const removeStale = Boolean(input?.removeStale);
+      const result = await syncService.syncFavoritesToLocal({ removeStale }, op);
+      playlistApi.invalidatePlaylistCache("dir:201");
+      lastPlaylistsSyncAt = 0;
+      const msg = result.skippedRemoval ? `已同步 QQ「我喜欢」：新增 ${result.addedToLocal} 首（远端分页未完全拉取，已跳过删除以保护本地收藏）` : removeStale ? `已镜像同步 QQ「我喜欢」：新增 ${result.addedToLocal} 首，清理 ${result.removedFromLocal} 首` : `已增量同步 QQ「我喜欢」（共 ${result.remoteTotal} 首）：补入本地 ${result.addedToLocal} 首`;
+      void ctx.ui.toast({ level: "success", message: msg }).catch(() => {
+      });
+      await refreshHubState(op, { lastSyncSummary: msg }, { forcePlaylists: true }).catch(() => {
+      });
+      return { ...result, message: msg };
+    });
+    registerAction("playlist.prefetch", async (input, op) => {
+      try {
+        const { targetRef } = buildPlaylistRefFromInput(input);
+        await authManager.withAuthRetry(
+          op,
+          false,
+          (auth) => playlistApi.getPlaylistTracks(targetRef, void 0, 100, auth, op)
+        ).catch(() => null);
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
+    });
+    registerAction("playlist.play", async (input, op) => {
+      const { targetRef } = buildPlaylistRefFromInput(input);
+      const isFav = targetRef.id === "dir:201" || Boolean(input?.isFavoriteDir);
+      const page = await authManager.withAuthRetry(
+        op,
+        isFav,
+        (auth) => playlistApi.getPlaylistTracks(targetRef, void 0, 100, auth, op)
+      );
+      if (!page.items.length) {
+        throw new Error("该歌单暂无可播放曲目");
+      }
+      await replaceAndPlayRefs(
+        page.items.map((t) => t.ref),
+        page.items[0]?.ref,
+        op
+      );
+      return { ok: true, count: page.items.length };
+    });
+    registerAction("playlist.open", async (input) => {
+      const { targetRef, details } = buildPlaylistRefFromInput(input);
+      const prewarmOp = systemOperation();
+      void authManager.withAuthRetry(
+        prewarmOp,
+        false,
+        (auth) => playlistApi.getPlaylistTracks(targetRef, void 0, 100, auth, prewarmOp)
+      ).catch(() => null);
       await ctx.ui.navigation.open({
         page: "playlist",
         ref: targetRef,
@@ -18371,6 +18798,31 @@ ${commXml}\r
         details
       });
       return null;
+    });
+    registerAction("track.likeQq", async (input, op) => {
+      const songMid = String(input?.songMid || "").trim();
+      if (!songMid) throw new Error("歌曲标识无效");
+      const liked = input?.liked !== false;
+      await authManager.withAuthRetry(
+        op,
+        true,
+        (auth) => libraryApi.setTrackLiked(
+          songMid,
+          {
+            ...input?.songId ? { songId: Number(input.songId) } : {},
+            ...input?.songType !== void 0 ? { songType: Number(input.songType) } : {}
+          },
+          liked,
+          auth,
+          op
+        )
+      );
+      playlistApi.invalidatePlaylistCache("dir:201");
+      scheduleSilentPlaylistsRefresh(400);
+      const msg = liked ? "已收藏到 QQ音乐「我喜欢」" : "已从 QQ音乐「我喜欢」移除";
+      void ctx.ui.toast({ level: "success", message: msg }).catch(() => {
+      });
+      return { ok: true, liked, message: msg };
     });
     registerAction("playlist.import.open", async () => {
       await ctx.ui.playlistImport.open({
@@ -18455,7 +18907,21 @@ ${commXml}\r
     registerAction("hub.open", async (input, op) => {
       const rawTab = input?.tab === "sync" ? "library" : input?.tab;
       const tab = ["explore", "report", "library", "settings"].includes(rawTab) ? rawTab : hubState.activeTab;
-      await refreshHubState(op, { activeTab: tab, openSeq: Date.now() }, { interactive: true });
+      const rawPending = input?.pendingExploreTarget;
+      const pendingExploreTarget = rawPending && typeof rawPending === "object" && (rawPending.kind === "artist" || rawPending.kind === "album") && typeof rawPending.mid === "string" && rawPending.mid.trim() ? {
+        ...rawPending,
+        mid: rawPending.mid.trim(),
+        seq: Date.now()
+      } : void 0;
+      await refreshHubState(
+        op,
+        {
+          activeTab: tab,
+          openSeq: Date.now(),
+          ...pendingExploreTarget ? { pendingExploreTarget } : {}
+        },
+        { interactive: true }
+      );
       await ctx.ui.pages.open("hub");
       return null;
     });
@@ -18502,22 +18968,38 @@ ${commXml}\r
         patch.artistDetail = void 0;
         patch.albumDetail = void 0;
         patch.searchResults = void 0;
+        patch.pendingExploreTarget = void 0;
       }
+      const force = Boolean(input?.force);
+      const effectiveTab = patch.activeTab ?? hubState.activeTab;
       const st = await refreshHubState(op, patch, {
         interactive: true,
-        ensureLibraryRead: Boolean(input?.ensureLibraryRead)
+        ensureLibraryRead: Boolean(input?.ensureLibraryRead),
+        forcePlaylists: force,
+        forceReport: force && effectiveTab === "report"
       });
+      return st;
+    });
+    registerAction("hub.poll", async (input, op) => {
+      const rawTab = input?.tab === "sync" ? "library" : input?.tab;
+      const targetTab = ["explore", "report", "library", "settings"].includes(
+        rawTab
+      ) ? rawTab : hubState.activeTab;
+      const st = await refreshHubState(
+        op,
+        { activeTab: targetTab },
+        {
+          forcePlaylists: targetTab === "library",
+          forceReport: targetTab === "report",
+          silent: true
+        }
+      );
       return st;
     });
     registerAction("hub.refreshReport", async (_input, op) => {
       await flushActiveListeningCheckpoint(op, 5).catch(() => {
       });
-      const report = await authManager.withAuthRetry(
-        op,
-        true,
-        (auth) => listeningService.fetchListeningReport(auth, op)
-      );
-      cachedListeningReport = report;
+      const report = await syncListeningReportCached(op, true, true);
       const st = await refreshHubState(
         op,
         { activeTab: "report", listeningReport: report },
@@ -18548,6 +19030,63 @@ ${commXml}\r
       await refreshHubState(op, { activeTab: "report", listeningReport: cachedListeningReport });
       return { ok: true, count: detail.tracks.length };
     });
+    registerAction("hub.fetchProfileCard", async (input, op) => {
+      const cardId = String(input?.cardId || input?.card?.id || "").trim();
+      const card = (input?.card && typeof input.card === "object" && input.card.id ? input.card : void 0) || cachedListeningReport?.profileCards.find((c) => c.id === cardId);
+      if (!card) throw new Error("未找到对应的听歌排行卡片");
+      const authCtx = await authManager.getAuthContext(op, { required: false }).catch(() => ({
+        session: null,
+        credential: null
+      }));
+      const cleanUin = String(authCtx.session?.uin || "guest").replace(/^o+/i, "").trim();
+      const cacheKey = `${cleanUin}:${card.id}`;
+      const cached = profileCardDetailCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.detail;
+      }
+      const detail = await authManager.withAuthRetry(
+        op,
+        true,
+        (auth) => listeningService.fetchProfileCardDetail(card, auth, op)
+      );
+      const payload = {
+        cardId: detail.cardId,
+        title: detail.title,
+        subtitle: detail.subtitle,
+        coverUrl: card.coverUrl || "",
+        tracks: detail.tracks
+      };
+      profileCardDetailCache.set(cacheKey, {
+        detail: payload,
+        expiresAt: Date.now() + 6e4
+      });
+      return payload;
+    });
+    registerAction("hub.fetchPlaylistTracks", async (input, op) => {
+      const { id, targetRef } = buildPlaylistRefFromInput(input);
+      const isFav = id === "dir:201" || Boolean(input?.isFavoriteDir);
+      const page = await authManager.withAuthRetry(
+        op,
+        isFav,
+        (auth) => playlistApi.getPlaylistTracks(
+          targetRef,
+          input?.cursor ? String(input.cursor) : void 0,
+          100,
+          auth,
+          op
+        )
+      );
+      return {
+        id,
+        title: page.name || String(input?.title || ""),
+        cover: page.playlist?.artworkUrl || String(input?.cover || ""),
+        author: page.playlist?.author || String(input?.author || ""),
+        description: page.playlist?.description || String(input?.description || ""),
+        trackCount: page.playlist?.trackCount || Number(input?.trackCount || 0) || page.items.length,
+        tracks: page.hubTracks,
+        ...page.nextCursor ? { nextCursor: page.nextCursor } : {}
+      };
+    });
     registerAction("hub.searchArtistsAlbums", async (input, op) => {
       const keyword = String(input?.query || "").trim();
       if (!keyword) return null;
@@ -18556,6 +19095,7 @@ ${commXml}\r
         activeTab: "explore",
         artistDetail: void 0,
         albumDetail: void 0,
+        pendingExploreTarget: void 0,
         searchResults: {
           keyword,
           artists: res.artists,
@@ -18584,6 +19124,22 @@ ${commXml}\r
       });
       return { ok: true, name: detail.artist.name };
     });
+    registerAction("hub.fetchArtistDetail", async (input, op) => {
+      const key = String(input?.singerMid || "").trim();
+      if (!key) throw new Error("歌手标识不能为空");
+      const limit = Math.max(1, Math.min(50, Number(input?.limit) || 30));
+      const detail = await authManager.withAuthRetry(
+        op,
+        false,
+        (auth) => catalogApi.getArtistDetail(key, limit, auth, op)
+      );
+      if (!detail) throw new Error(`未找到歌手「${key}」的信息`);
+      return {
+        artist: detail.artist,
+        topTracks: detail.topTracks.map((t) => toSerializedHubTrack(ctx.plugin.id, t)),
+        albums: detail.albums
+      };
+    });
     registerAction("hub.exploreAlbum", async (input, op) => {
       const albumMid = String(input?.albumMid || "").trim();
       if (!albumMid) throw new Error("专辑标识不能为空");
@@ -18601,6 +19157,20 @@ ${commXml}\r
         }
       });
       return { ok: true, title: detail.album.title };
+    });
+    registerAction("hub.fetchAlbumDetail", async (input, op) => {
+      const albumMid = String(input?.albumMid || "").trim();
+      if (!albumMid) throw new Error("专辑标识不能为空");
+      const detail = await authManager.withAuthRetry(
+        op,
+        false,
+        (auth) => catalogApi.getAlbumDetail(albumMid, 1, 100, auth, op)
+      );
+      if (!detail) throw new Error("未找到对应专辑详情");
+      return {
+        album: detail.album,
+        tracks: detail.tracks.map((t) => toSerializedHubTrack(ctx.plugin.id, t))
+      };
     });
     registerAction("hub.playTracks", async (input, op) => {
       const refs = Array.isArray(input?.refs) ? input.refs : [];
@@ -18631,7 +19201,13 @@ ${commXml}\r
         },
         op
       );
+      if (input?.targetTid) {
+        playlistApi.invalidatePlaylistCache(String(input.targetTid));
+      } else {
+        playlistApi.invalidatePlaylistCache();
+      }
       cachedUserPlaylists = await authManager.withAuthRetry(op, true, (auth) => libraryApi.listUserPlaylists(auth, op)).catch(() => cachedUserPlaylists);
+      lastPlaylistsSyncAt = Date.now();
       const msg = `已推送 ${res.pushedCount} 首 QQ音乐曲目至「${res.targetName}」` + (res.skippedNonTx > 0 ? `（已自动忽略 ${res.skippedNonTx} 首非 tx 音源歌曲）` : "");
       void ctx.ui.toast({ level: "success", message: msg }).catch(() => {
       });
@@ -18646,17 +19222,25 @@ ${commXml}\r
         (auth) => libraryApi.createOwnedPlaylist(name, auth, op)
       );
       cachedUserPlaylists = await authManager.withAuthRetry(op, true, (auth) => libraryApi.listUserPlaylists(auth, op)).catch(() => [created, ...cachedUserPlaylists]);
+      lastPlaylistsSyncAt = Date.now();
       await refreshHubState(op, { qqPlaylists: cachedUserPlaylists });
       return { ok: true, playlist: created };
     });
     registerAction("hub.deleteQqPlaylist", async (input, op) => {
       const dirId = Number(input?.dirId || 0);
+      const deleted = cachedUserPlaylists.find((p) => p.dirId === dirId);
       await authManager.withAuthRetry(
         op,
         true,
         (auth) => libraryApi.deleteOwnedPlaylist(dirId, auth, op)
       );
+      if (deleted?.id) {
+        playlistApi.invalidatePlaylistCache(deleted.id);
+      } else {
+        playlistApi.invalidatePlaylistCache();
+      }
       cachedUserPlaylists = await authManager.withAuthRetry(op, true, (auth) => libraryApi.listUserPlaylists(auth, op)).catch(() => cachedUserPlaylists.filter((p) => p.dirId !== dirId));
+      lastPlaylistsSyncAt = Date.now();
       await refreshHubState(op, { qqPlaylists: cachedUserPlaylists });
       return { ok: true };
     });
@@ -18834,6 +19418,14 @@ ${commXml}\r
       })
     );
     ctx.effects.add(() => {
+      if (silentPlaylistsTimer) {
+        clearTimeout(silentPlaylistsTimer);
+        silentPlaylistsTimer = null;
+      }
+      if (silentReportTimer) {
+        clearTimeout(silentReportTimer);
+        silentReportTimer = null;
+      }
       void radioController.stop(false).catch(() => {
       });
     });
@@ -19456,30 +20048,32 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
 });
 __ceru_component3.__scopeId = "data-v-b0d8baa56357";
 var LoginModal_default = __ceru_component3;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-login-shell[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 16px;\n  padding: 12px 14px 10px;\n}\n.am-login-tabs[data-v-b0d8baa56357] {\n  display: flex;\n  justify-content: center;\n  width: 100%;\n}\n.am-qr-stage[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n}\n.am-qr-card[data-v-b0d8baa56357] {\n  position: relative;\n  width: 196px;\n  height: 196px;\n  padding: 12px;\n  border-radius: 18px;\n  background: #ffffff;\n  box-shadow: var(--am-cover-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n}\n.am-qr-img[data-v-b0d8baa56357] {\n  width: 100%;\n  height: 100%;\n  object-fit: contain;\n  display: block;\n}\n.am-qr-placeholder[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  color: #71717a;\n  font-size: 12px;\n}\n.am-qr-mask[data-v-b0d8baa56357] {\n  position: absolute;\n  inset: 0;\n  background: rgba(255, 255, 255, 0.92);\n  backdrop-filter: blur(8px);\n  -webkit-backdrop-filter: blur(8px);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 7px;\n  padding: 14px;\n  text-align: center;\n  color: #18181b;\n  font-size: 12.5px;\n}\n.am-qr-mask.ok[data-v-b0d8baa56357] {\n  color: #059669;\n}\n.am-cookie-stage[data-v-b0d8baa56357] {\n  width: 100%;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.am-login-hint[data-v-b0d8baa56357] {\n  margin: 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  text-align: center;\n  line-height: 1.45;\n}\n.am-login-hint.err[data-v-b0d8baa56357] {\n  color: var(--am-danger);\n}\n.am-login-foot[data-v-b0d8baa56357] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  color: var(--am-fg-muted);\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active,\n.am-fade-slide-leave-active {\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-push-leave-active,\n.am-nav-pop-enter-active,\n.am-nav-pop-leave-active {\n  transition: opacity 220ms var(--am-spring), transform 240ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(LoginModal_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-login-shell[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 16px;\n  padding: 12px 14px 10px;\n}\n.am-login-tabs[data-v-b0d8baa56357] {\n  display: flex;\n  justify-content: center;\n  width: 100%;\n}\n.am-qr-stage[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n}\n.am-qr-card[data-v-b0d8baa56357] {\n  position: relative;\n  width: 196px;\n  height: 196px;\n  padding: 12px;\n  border-radius: 18px;\n  background: #ffffff;\n  box-shadow: var(--am-cover-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n}\n.am-qr-img[data-v-b0d8baa56357] {\n  width: 100%;\n  height: 100%;\n  object-fit: contain;\n  display: block;\n}\n.am-qr-placeholder[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  color: #71717a;\n  font-size: 12px;\n}\n.am-qr-mask[data-v-b0d8baa56357] {\n  position: absolute;\n  inset: 0;\n  background: rgba(255, 255, 255, 0.92);\n  backdrop-filter: blur(8px);\n  -webkit-backdrop-filter: blur(8px);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 7px;\n  padding: 14px;\n  text-align: center;\n  color: #18181b;\n  font-size: 12.5px;\n}\n.am-qr-mask.ok[data-v-b0d8baa56357] {\n  color: #059669;\n}\n.am-cookie-stage[data-v-b0d8baa56357] {\n  width: 100%;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.am-login-hint[data-v-b0d8baa56357] {\n  margin: 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  text-align: center;\n  line-height: 1.45;\n}\n.am-login-hint.err[data-v-b0d8baa56357] {\n  color: var(--am-danger);\n}\n.am-login-foot[data-v-b0d8baa56357] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  color: var(--am-fg-muted);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active,\n.am-fade-slide-leave-active {\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-push-leave-active,\n.am-nav-pop-enter-active,\n.am-nav-pop-leave-active {\n  transition: opacity 220ms var(--am-spring), transform 240ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(LoginModal_default,bridge);};};
 
 // Visible plugin surface: recommend
 const ViewRecommendSurface = /* @ceru-self-contained */ function ViewRecommendSurface(__ceruDeps){
-const _defineComponent5 = __ceruDeps.vue["defineComponent"];
-const _unref4 = __ceruDeps.vue["unref"];
-const _createCommentVNode5 = __ceruDeps.vue["createCommentVNode"];
-const _createElementVNode4 = __ceruDeps.vue["createElementVNode"];
-const _toDisplayString4 = __ceruDeps.vue["toDisplayString"];
-const _openBlock5 = __ceruDeps.vue["openBlock"];
-const _createBlock3 = __ceruDeps.vue["createBlock"];
-const _withCtx = __ceruDeps.vue["withCtx"];
+const _defineComponent6 = __ceruDeps.vue["defineComponent"];
+const _unref5 = __ceruDeps.vue["unref"];
+const _createCommentVNode6 = __ceruDeps.vue["createCommentVNode"];
+const _createElementVNode5 = __ceruDeps.vue["createElementVNode"];
+const _toDisplayString5 = __ceruDeps.vue["toDisplayString"];
+const _openBlock6 = __ceruDeps.vue["openBlock"];
+const _createBlock4 = __ceruDeps.vue["createBlock"];
+const _withCtx2 = __ceruDeps.vue["withCtx"];
 const _createVNode3 = __ceruDeps.vue["createVNode"];
-const _renderList2 = __ceruDeps.vue["renderList"];
-const _Fragment3 = __ceruDeps.vue["Fragment"];
-const _createElementBlock5 = __ceruDeps.vue["createElementBlock"];
+const _renderList3 = __ceruDeps.vue["renderList"];
+const _Fragment5 = __ceruDeps.vue["Fragment"];
+const _createElementBlock6 = __ceruDeps.vue["createElementBlock"];
 const _createTextVNode = __ceruDeps.vue["createTextVNode"];
-const _withModifiers3 = __ceruDeps.vue["withModifiers"];
-const _normalizeClass4 = __ceruDeps.vue["normalizeClass"];
-const _Transition = __ceruDeps.vue["Transition"];
-const _normalizeStyle2 = __ceruDeps.vue["normalizeStyle"];
+const _withModifiers4 = __ceruDeps.vue["withModifiers"];
+const _normalizeClass5 = __ceruDeps.vue["normalizeClass"];
+const _Transition2 = __ceruDeps.vue["Transition"];
+const _normalizeStyle3 = __ceruDeps.vue["normalizeStyle"];
 const computed = __ceruDeps.vue["computed"];
-const onMounted2 = __ceruDeps.vue["onMounted"];
-const ref3 = __ceruDeps.vue["ref"];
+const markRaw = __ceruDeps.vue["markRaw"];
+const onBeforeUnmount4 = __ceruDeps.vue["onBeforeUnmount"];
+const onMounted3 = __ceruDeps.vue["onMounted"];
+const ref4 = __ceruDeps.vue["ref"];
 const h2 = __ceruDeps.vue["h"];
 const h = __ceruDeps.vue["h"];
 const useAction = __ceruDeps.sdk["useAction"];
@@ -19509,27 +20103,51 @@ const _renderSlot = __ceruDeps.vue["renderSlot"];
 const _normalizeClass2 = __ceruDeps.vue["normalizeClass"];
 const _createElementBlock2 = __ceruDeps.vue["createElementBlock"];
 const _defineComponent3 = __ceruDeps.vue["defineComponent"];
-const _normalizeClass3 = __ceruDeps.vue["normalizeClass"];
 const _openBlock3 = __ceruDeps.vue["openBlock"];
 const _createElementBlock3 = __ceruDeps.vue["createElementBlock"];
 const _createCommentVNode3 = __ceruDeps.vue["createCommentVNode"];
 const _unref2 = __ceruDeps.vue["unref"];
 const _createBlock2 = __ceruDeps.vue["createBlock"];
-const _toDisplayString2 = __ceruDeps.vue["toDisplayString"];
-const _createVNode = __ceruDeps.vue["createVNode"];
-const _withModifiers = __ceruDeps.vue["withModifiers"];
+const _normalizeClass3 = __ceruDeps.vue["normalizeClass"];
 const _createElementVNode2 = __ceruDeps.vue["createElementVNode"];
+const _toDisplayString2 = __ceruDeps.vue["toDisplayString"];
+const _renderList2 = __ceruDeps.vue["renderList"];
+const _Fragment2 = __ceruDeps.vue["Fragment"];
+const _resolveDynamicComponent = __ceruDeps.vue["resolveDynamicComponent"];
+const _withModifiers = __ceruDeps.vue["withModifiers"];
+const _normalizeStyle2 = __ceruDeps.vue["normalizeStyle"];
+const _Transition = __ceruDeps.vue["Transition"];
+const _withCtx = __ceruDeps.vue["withCtx"];
+const nextTick2 = __ceruDeps.vue["nextTick"];
+const onBeforeUnmount2 = __ceruDeps.vue["onBeforeUnmount"];
+const onMounted2 = __ceruDeps.vue["onMounted"];
 const ref2 = __ceruDeps.vue["ref"];
+const watch2 = __ceruDeps.vue["watch"];
 const _defineComponent4 = __ceruDeps.vue["defineComponent"];
+const _normalizeClass4 = __ceruDeps.vue["normalizeClass"];
 const _openBlock4 = __ceruDeps.vue["openBlock"];
 const _createElementBlock4 = __ceruDeps.vue["createElementBlock"];
 const _createCommentVNode4 = __ceruDeps.vue["createCommentVNode"];
 const _unref3 = __ceruDeps.vue["unref"];
-const _createVNode2 = __ceruDeps.vue["createVNode"];
-const _createElementVNode3 = __ceruDeps.vue["createElementVNode"];
+const _createBlock3 = __ceruDeps.vue["createBlock"];
 const _toDisplayString3 = __ceruDeps.vue["toDisplayString"];
+const _createVNode = __ceruDeps.vue["createVNode"];
+const _Fragment3 = __ceruDeps.vue["Fragment"];
 const _withModifiers2 = __ceruDeps.vue["withModifiers"];
-const _Fragment2 = __ceruDeps.vue["Fragment"];
+const _createElementVNode3 = __ceruDeps.vue["createElementVNode"];
+const onBeforeUnmount3 = __ceruDeps.vue["onBeforeUnmount"];
+const ref3 = __ceruDeps.vue["ref"];
+const watch3 = __ceruDeps.vue["watch"];
+const _defineComponent5 = __ceruDeps.vue["defineComponent"];
+const _openBlock5 = __ceruDeps.vue["openBlock"];
+const _createElementBlock5 = __ceruDeps.vue["createElementBlock"];
+const _createCommentVNode5 = __ceruDeps.vue["createCommentVNode"];
+const _unref4 = __ceruDeps.vue["unref"];
+const _createVNode2 = __ceruDeps.vue["createVNode"];
+const _createElementVNode4 = __ceruDeps.vue["createElementVNode"];
+const _toDisplayString4 = __ceruDeps.vue["toDisplayString"];
+const _withModifiers3 = __ceruDeps.vue["withModifiers"];
+const _Fragment4 = __ceruDeps.vue["Fragment"];
 var hasA11yProp = (props) => {
   for (const prop in props) {
     if (prop.startsWith("aria-") || prop === "role" || prop === "title") {
@@ -19618,10 +20236,30 @@ var Compass = createLucideIcon("compass", [
     }
   ]
 ]);
+var Copy = createLucideIcon("copy", [
+  ["rect", { width: "14", height: "14", x: "8", y: "8", rx: "2", ry: "2", key: "17jyea" }],
+  ["path", { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2", key: "zix9uf" }]
+]);
+var Disc3 = createLucideIcon("disc-3", [
+  ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
+  ["path", { d: "M6 12c0-1.7.7-3.2 1.8-4.2", key: "oqkarx" }],
+  ["circle", { cx: "12", cy: "12", r: "2", key: "1c9p78" }],
+  ["path", { d: "M18 12c0 1.7-.7 3.2-1.8 4.2", key: "1eah9h" }]
+]);
 var Download = createLucideIcon("download", [
   ["path", { d: "M12 15V3", key: "m9g1x1" }],
   ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", key: "ih7n3h" }],
   ["path", { d: "m7 10 5 5 5-5", key: "brsn70" }]
+]);
+var Ellipsis = createLucideIcon("ellipsis", [
+  ["circle", { cx: "12", cy: "12", r: "1", key: "41hilf" }],
+  ["circle", { cx: "19", cy: "12", r: "1", key: "1wjl8i" }],
+  ["circle", { cx: "5", cy: "12", r: "1", key: "1pcz8c" }]
+]);
+var ExternalLink = createLucideIcon("external-link", [
+  ["path", { d: "M15 3h6v6", key: "1q9fwt" }],
+  ["path", { d: "M10 14 21 3", key: "gplh6r" }],
+  ["path", { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6", key: "a6xqqp" }]
 ]);
 var Heart = createLucideIcon("heart", [
   [
@@ -19631,6 +20269,13 @@ var Heart = createLucideIcon("heart", [
       key: "mvr1a0"
     }
   ]
+]);
+var ListPlus = createLucideIcon("list-plus", [
+  ["path", { d: "M16 5H3", key: "m91uny" }],
+  ["path", { d: "M11 12H3", key: "51ecnj" }],
+  ["path", { d: "M16 19H3", key: "zzsher" }],
+  ["path", { d: "M18 9v6", key: "1twb98" }],
+  ["path", { d: "M21 12h-6", key: "bt1uis" }]
 ]);
 var LoaderCircle = createLucideIcon("loader-circle", [
   ["path", { d: "M21 12a9 9 0 1 1-6.219-8.56", key: "13zald" }]
@@ -19688,6 +20333,10 @@ var Trash2 = createLucideIcon("trash-2", [
   ["path", { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", key: "miytrc" }],
   ["path", { d: "M3 6h18", key: "d0wm0j" }],
   ["path", { d: "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2", key: "e791ji" }]
+]);
+var UserRound = createLucideIcon("user-round", [
+  ["circle", { cx: "12", cy: "8", r: "5", key: "1hypcn" }],
+  ["path", { d: "M20 21a8 8 0 0 0-16 0", key: "rfgkzh" }]
 ]);
 var _hoisted_1 = ["aria-selected", "data-tab-val", "onClick"];
 var _hoisted_2 = {
@@ -19836,19 +20485,218 @@ var __ceru_component2 = /* @__PURE__ */ _defineComponent2({
 });
 __ceru_component2.__scopeId = "data-v-7242a05de009";
 var UiButton_default = __ceru_component2;
-var _hoisted_13 = ["src", "alt"];
-var _hoisted_22 = {
+var _hoisted_13 = {
+  key: 0,
+  class: "ui-ctx-header"
+};
+var _hoisted_22 = ["src", "alt"];
+var _hoisted_3 = { class: "ui-ctx-head-copy" };
+var _hoisted_4 = ["title"];
+var _hoisted_5 = ["title"];
+var _hoisted_6 = { class: "ui-ctx-list" };
+var _hoisted_7 = {
+  key: 0,
+  class: "ui-ctx-divider"
+};
+var _hoisted_8 = ["disabled", "onClick"];
+var _hoisted_9 = { class: "ui-ctx-label" };
+var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
+  __name: "UiContextMenu",
+  props: {
+    open: { type: Boolean, required: true },
+    x: { type: Number, required: true },
+    y: { type: Number, required: true },
+    header: { type: Object, required: false },
+    items: { type: Array, required: true }
+  },
+  emits: ["close", "select"],
+  setup(__props, { emit: __emit }) {
+    const props = __props;
+    const emit = __emit;
+    const backdropRef = ref2(null);
+    const panelRef = ref2(null);
+    const posLeft = ref2(12);
+    const posTop = ref2(12);
+    async function updatePosition() {
+      if (!props.open) return;
+      posLeft.value = Math.max(8, props.x);
+      posTop.value = Math.max(8, props.y);
+      await nextTick2();
+      const backdrop = backdropRef.value;
+      const panel = panelRef.value;
+      if (!backdrop || !panel) return;
+      const bRect = backdrop.getBoundingClientRect();
+      const pRect = panel.getBoundingClientRect();
+      const localX = props.x - bRect.left;
+      const localY = props.y - bRect.top;
+      const maxLeft = Math.max(8, bRect.width - pRect.width - 8);
+      const maxTop = Math.max(8, bRect.height - pRect.height - 8);
+      posLeft.value = Math.max(8, Math.min(localX, maxLeft));
+      posTop.value = Math.max(8, Math.min(localY, maxTop));
+    }
+    watch2(
+      () => [props.open, props.x, props.y, props.items.length],
+      () => {
+        void updatePosition();
+      },
+      { immediate: true }
+    );
+    function onKeydown(e) {
+      if (props.open && e.key === "Escape") {
+        emit("close");
+      }
+    }
+    function onWindowBlur() {
+      if (props.open) {
+        emit("close");
+      }
+    }
+    onMounted2(() => {
+      window.addEventListener("keydown", onKeydown);
+      window.addEventListener("blur", onWindowBlur);
+    });
+    onBeforeUnmount2(() => {
+      window.removeEventListener("keydown", onKeydown);
+      window.removeEventListener("blur", onWindowBlur);
+    });
+    function handleSelect(item) {
+      if (item.disabled) return;
+      emit("select", item.id);
+      emit("close");
+    }
+    return (_ctx, _cache) => {
+      return _openBlock3(), _createBlock2(_Transition, { name: "ui-ctx-pop" }, {
+        default: _withCtx(() => [
+          __props.open ? (_openBlock3(), _createElementBlock3(
+            "div",
+            {
+              key: 0,
+              ref_key: "backdropRef",
+              ref: backdropRef,
+              class: "ui-ctx-backdrop",
+              onClick: _cache[1] || (_cache[1] = _withModifiers(($event) => emit("close"), ["self"])),
+              onContextmenu: _cache[2] || (_cache[2] = _withModifiers(($event) => emit("close"), ["prevent", "self"]))
+            },
+            [
+              _createElementVNode2(
+                "div",
+                {
+                  ref_key: "panelRef",
+                  ref: panelRef,
+                  class: "ui-ctx-panel",
+                  role: "menu",
+                  style: _normalizeStyle2({ left: `${posLeft.value}px`, top: `${posTop.value}px` }),
+                  onContextmenu: _cache[0] || (_cache[0] = _withModifiers(() => {
+                  }, ["prevent"]))
+                },
+                [
+                  __props.header ? (_openBlock3(), _createElementBlock3("div", _hoisted_13, [
+                    _createElementVNode2(
+                      "div",
+                      {
+                        class: _normalizeClass3(["ui-ctx-thumb", { favorite: __props.header.favorite }])
+                      },
+                      [
+                        __props.header.coverUrl ? (_openBlock3(), _createElementBlock3("img", {
+                          key: 0,
+                          src: __props.header.coverUrl,
+                          alt: __props.header.title
+                        }, null, 8, _hoisted_22)) : __props.header.favorite ? (_openBlock3(), _createBlock2(_unref2(Heart), {
+                          key: 1,
+                          size: 15,
+                          fill: "currentColor"
+                        })) : (_openBlock3(), _createBlock2(_unref2(Music2), {
+                          key: 2,
+                          size: 15
+                        }))
+                      ],
+                      2
+                      /* CLASS */
+                    ),
+                    _createElementVNode2("div", _hoisted_3, [
+                      _createElementVNode2("div", {
+                        class: "ui-ctx-head-title",
+                        title: __props.header.title
+                      }, _toDisplayString2(__props.header.title), 9, _hoisted_4),
+                      __props.header.subtitle ? (_openBlock3(), _createElementBlock3("div", {
+                        key: 0,
+                        class: "ui-ctx-head-sub",
+                        title: __props.header.subtitle
+                      }, _toDisplayString2(__props.header.subtitle), 9, _hoisted_5)) : _createCommentVNode3("v-if", true)
+                    ])
+                  ])) : _createCommentVNode3("v-if", true),
+                  _createElementVNode2("div", _hoisted_6, [
+                    (_openBlock3(true), _createElementBlock3(
+                      _Fragment2,
+                      null,
+                      _renderList2(__props.items, (item) => {
+                        return _openBlock3(), _createElementBlock3(
+                          _Fragment2,
+                          {
+                            key: item.id
+                          },
+                          [
+                            item.dividerBefore ? (_openBlock3(), _createElementBlock3("div", _hoisted_7)) : _createCommentVNode3("v-if", true),
+                            _createElementVNode2("button", {
+                              type: "button",
+                              role: "menuitem",
+                              class: _normalizeClass3(["ui-ctx-item", { danger: item.danger, disabled: item.disabled }]),
+                              disabled: item.disabled,
+                              onClick: ($event) => handleSelect(item)
+                            }, [
+                              item.icon ? (_openBlock3(), _createBlock2(_resolveDynamicComponent(item.icon), {
+                                key: 0,
+                                size: 14,
+                                class: "ui-ctx-ico"
+                              })) : _createCommentVNode3("v-if", true),
+                              _createElementVNode2(
+                                "span",
+                                _hoisted_9,
+                                _toDisplayString2(item.label),
+                                1
+                                /* TEXT */
+                              )
+                            ], 10, _hoisted_8)
+                          ],
+                          64
+                          /* STABLE_FRAGMENT */
+                        );
+                      }),
+                      128
+                      /* KEYED_FRAGMENT */
+                    ))
+                  ])
+                ],
+                36
+                /* STYLE, NEED_HYDRATION */
+              )
+            ],
+            544
+            /* NEED_HYDRATION, NEED_PATCH */
+          )) : _createCommentVNode3("v-if", true)
+        ]),
+        _: 1
+        /* STABLE */
+      });
+    };
+  }
+});
+__ceru_component3.__scopeId = "data-v-292fa8417e40";
+var UiContextMenu_default = __ceru_component3;
+var _hoisted_14 = ["src", "alt"];
+var _hoisted_23 = {
   key: 1,
   class: "am-art-fallback"
 };
-var _hoisted_3 = {
+var _hoisted_32 = {
   key: 2,
   class: "am-art-badge"
 };
-var _hoisted_4 = { class: "am-art-meta" };
-var _hoisted_5 = ["title"];
-var _hoisted_6 = ["title"];
-var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
+var _hoisted_42 = ["aria-label", "title"];
+var _hoisted_52 = { class: "am-art-meta" };
+var _hoisted_62 = ["title"];
+var _hoisted_72 = ["title"];
+var __ceru_component4 = /* @__PURE__ */ _defineComponent4({
   __name: "ArtworkCard",
   props: {
     title: { type: String, required: true },
@@ -19857,125 +20705,192 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
     badge: { type: String, required: false },
     favoriteCard: { type: Boolean, required: false },
     showImport: { type: Boolean, required: false },
-    showDelete: { type: Boolean, required: false }
+    showDelete: { type: Boolean, required: false },
+    separatePlayAction: { type: Boolean, required: false },
+    playLoading: { type: Boolean, required: false },
+    showMenuButton: { type: Boolean, required: false }
   },
-  emits: ["open", "import", "delete"],
+  emits: ["open", "play", "import", "delete", "contextmenu", "prefetch"],
   setup(__props, { emit: __emit }) {
+    const props = __props;
     const emit = __emit;
-    const imgLoaded = ref2(false);
-    const imgError = ref2(false);
+    const imgLoaded = ref3(false);
+    const imgError = ref3(false);
+    let prefetchTimer = null;
+    watch3(
+      () => props.artworkUrl,
+      () => {
+        imgLoaded.value = false;
+        imgError.value = false;
+      }
+    );
+    function onPointerEnter() {
+      if (prefetchTimer) clearTimeout(prefetchTimer);
+      prefetchTimer = setTimeout(() => {
+        prefetchTimer = null;
+        emit("prefetch");
+      }, 110);
+    }
+    function onPointerLeave() {
+      if (prefetchTimer) {
+        clearTimeout(prefetchTimer);
+        prefetchTimer = null;
+      }
+    }
+    onBeforeUnmount3(() => {
+      onPointerLeave();
+    });
+    function handlePlayClick() {
+      if (props.separatePlayAction) {
+        emit("play");
+      } else {
+        emit("open");
+      }
+    }
     return (_ctx, _cache) => {
-      return _openBlock3(), _createElementBlock3("article", {
-        class: "am-art-card",
-        onClick: _cache[6] || (_cache[6] = ($event) => emit("open"))
-      }, [
-        _createElementVNode2(
-          "div",
-          {
-            class: _normalizeClass3(["am-art-frame", { favorite: __props.favoriteCard }])
-          },
-          [
-            __props.artworkUrl && !imgError.value ? (_openBlock3(), _createElementBlock3("img", {
+      return _openBlock4(), _createElementBlock4(
+        "article",
+        {
+          class: "am-art-card",
+          onClick: _cache[6] || (_cache[6] = ($event) => emit("open")),
+          onContextmenu: _cache[7] || (_cache[7] = _withModifiers2((e) => emit("contextmenu", e), ["prevent"])),
+          onPointerenter: onPointerEnter,
+          onPointerleave: onPointerLeave
+        },
+        [
+          _createElementVNode3(
+            "div",
+            {
+              class: _normalizeClass4(["am-art-frame", { favorite: __props.favoriteCard }])
+            },
+            [
+              __props.artworkUrl && !imgError.value ? (_openBlock4(), _createElementBlock4("img", {
+                key: 0,
+                src: __props.artworkUrl,
+                alt: __props.title,
+                loading: "lazy",
+                class: _normalizeClass4(["am-art-img", { loaded: imgLoaded.value }]),
+                onLoad: _cache[0] || (_cache[0] = ($event) => imgLoaded.value = true),
+                onError: _cache[1] || (_cache[1] = ($event) => imgError.value = true)
+              }, null, 42, _hoisted_14)) : (_openBlock4(), _createElementBlock4("div", _hoisted_23, [
+                __props.favoriteCard ? (_openBlock4(), _createBlock3(_unref3(Heart), {
+                  key: 0,
+                  size: 36,
+                  fill: "currentColor"
+                })) : (_openBlock4(), _createBlock3(_unref3(Music2), {
+                  key: 1,
+                  size: 34
+                }))
+              ])),
+              __props.badge ? (_openBlock4(), _createElementBlock4(
+                "span",
+                _hoisted_32,
+                _toDisplayString3(__props.badge),
+                1
+                /* TEXT */
+              )) : _createCommentVNode4("v-if", true),
+              __props.showMenuButton || __props.showImport || __props.showDelete ? (_openBlock4(), _createElementBlock4("div", {
+                key: 3,
+                class: "am-art-top-actions",
+                onClick: _cache[5] || (_cache[5] = _withModifiers2(() => {
+                }, ["stop"]))
+              }, [
+                __props.showMenuButton ? (_openBlock4(), _createElementBlock4("button", {
+                  key: 0,
+                  type: "button",
+                  class: "am-art-mini-btn",
+                  title: "\u66F4\u591A\u64CD\u4F5C",
+                  "aria-label": "\u66F4\u591A\u64CD\u4F5C",
+                  onClick: _cache[2] || (_cache[2] = (e) => emit("contextmenu", e))
+                }, [
+                  _createVNode(_unref3(Ellipsis), { size: 14 })
+                ])) : (_openBlock4(), _createElementBlock4(
+                  _Fragment3,
+                  { key: 1 },
+                  [
+                    __props.showImport ? (_openBlock4(), _createElementBlock4("button", {
+                      key: 0,
+                      type: "button",
+                      class: "am-art-mini-btn",
+                      title: "\u540C\u6B65/\u5BFC\u5165\u5230\u6F9C\u97F3\u672C\u5730\u6B4C\u5355",
+                      onClick: _cache[3] || (_cache[3] = ($event) => emit("import"))
+                    }, [
+                      _createVNode(_unref3(Download), { size: 13 })
+                    ])) : _createCommentVNode4("v-if", true),
+                    __props.showDelete ? (_openBlock4(), _createElementBlock4("button", {
+                      key: 1,
+                      type: "button",
+                      class: "am-art-mini-btn danger",
+                      title: "\u5220\u9664\u6B64\u81EA\u5EFA\u6B4C\u5355",
+                      onClick: _cache[4] || (_cache[4] = ($event) => emit("delete"))
+                    }, [
+                      _createVNode(_unref3(Trash2), { size: 13 })
+                    ])) : _createCommentVNode4("v-if", true)
+                  ],
+                  64
+                  /* STABLE_FRAGMENT */
+                ))
+              ])) : _createCommentVNode4("v-if", true),
+              _createElementVNode3("button", {
+                type: "button",
+                class: "am-art-play",
+                "aria-label": __props.separatePlayAction ? "\u64AD\u653E\u6B4C\u5355" : "\u6253\u5F00",
+                title: __props.separatePlayAction ? "\u76F4\u63A5\u64AD\u653E\u6B64\u6B4C\u5355" : "\u6253\u5F00",
+                onClick: _withModifiers2(handlePlayClick, ["stop"])
+              }, [
+                __props.playLoading ? (_openBlock4(), _createBlock3(_unref3(LoaderCircle), {
+                  key: 0,
+                  size: 15,
+                  class: "am-spin"
+                })) : (_openBlock4(), _createBlock3(_unref3(Play), {
+                  key: 1,
+                  size: 16,
+                  fill: "currentColor",
+                  style: { "margin-left": "1.5px" }
+                }))
+              ], 8, _hoisted_42)
+            ],
+            2
+            /* CLASS */
+          ),
+          _createElementVNode3("div", _hoisted_52, [
+            _createElementVNode3("div", {
+              class: "am-art-title",
+              title: __props.title
+            }, _toDisplayString3(__props.title), 9, _hoisted_62),
+            __props.subtitle ? (_openBlock4(), _createElementBlock4("div", {
               key: 0,
-              src: __props.artworkUrl,
-              alt: __props.title,
-              loading: "lazy",
-              class: _normalizeClass3(["am-art-img", { loaded: imgLoaded.value }]),
-              onLoad: _cache[0] || (_cache[0] = ($event) => imgLoaded.value = true),
-              onError: _cache[1] || (_cache[1] = ($event) => imgError.value = true)
-            }, null, 42, _hoisted_13)) : (_openBlock3(), _createElementBlock3("div", _hoisted_22, [
-              __props.favoriteCard ? (_openBlock3(), _createBlock2(_unref2(Heart), {
-                key: 0,
-                size: 36,
-                fill: "currentColor"
-              })) : (_openBlock3(), _createBlock2(_unref2(Music2), {
-                key: 1,
-                size: 34
-              }))
-            ])),
-            __props.badge ? (_openBlock3(), _createElementBlock3(
-              "span",
-              _hoisted_3,
-              _toDisplayString2(__props.badge),
-              1
-              /* TEXT */
-            )) : _createCommentVNode3("v-if", true),
-            __props.showImport || __props.showDelete ? (_openBlock3(), _createElementBlock3("div", {
-              key: 3,
-              class: "am-art-top-actions",
-              onClick: _cache[4] || (_cache[4] = _withModifiers(() => {
-              }, ["stop"]))
-            }, [
-              __props.showImport ? (_openBlock3(), _createElementBlock3("button", {
-                key: 0,
-                type: "button",
-                class: "am-art-mini-btn",
-                title: "\u540C\u6B65/\u5BFC\u5165\u5230\u6F9C\u97F3\u672C\u5730\u6B4C\u5355",
-                onClick: _cache[2] || (_cache[2] = ($event) => emit("import"))
-              }, [
-                _createVNode(_unref2(Download), { size: 13 })
-              ])) : _createCommentVNode3("v-if", true),
-              __props.showDelete ? (_openBlock3(), _createElementBlock3("button", {
-                key: 1,
-                type: "button",
-                class: "am-art-mini-btn danger",
-                title: "\u5220\u9664\u6B64\u81EA\u5EFA\u6B4C\u5355",
-                onClick: _cache[3] || (_cache[3] = ($event) => emit("delete"))
-              }, [
-                _createVNode(_unref2(Trash2), { size: 13 })
-              ])) : _createCommentVNode3("v-if", true)
-            ])) : _createCommentVNode3("v-if", true),
-            _createElementVNode2("button", {
-              type: "button",
-              class: "am-art-play",
-              "aria-label": "\u6253\u5F00",
-              onClick: _cache[5] || (_cache[5] = _withModifiers(($event) => emit("open"), ["stop"]))
-            }, [
-              _createVNode(_unref2(Play), {
-                size: 16,
-                fill: "currentColor",
-                style: { "margin-left": "1.5px" }
-              })
-            ])
-          ],
-          2
-          /* CLASS */
-        ),
-        _createElementVNode2("div", _hoisted_4, [
-          _createElementVNode2("div", {
-            class: "am-art-title",
-            title: __props.title
-          }, _toDisplayString2(__props.title), 9, _hoisted_5),
-          __props.subtitle ? (_openBlock3(), _createElementBlock3("div", {
-            key: 0,
-            class: "am-art-sub",
-            title: __props.subtitle
-          }, _toDisplayString2(__props.subtitle), 9, _hoisted_6)) : _createCommentVNode3("v-if", true)
-        ])
-      ]);
+              class: "am-art-sub",
+              title: __props.subtitle
+            }, _toDisplayString3(__props.subtitle), 9, _hoisted_72)) : _createCommentVNode4("v-if", true)
+          ])
+        ],
+        32
+        /* NEED_HYDRATION */
+      );
     };
   }
 });
-__ceru_component3.__scopeId = "data-v-2e87ca5bc184";
-var ArtworkCard_default = __ceru_component3;
-var _hoisted_14 = {
+__ceru_component4.__scopeId = "data-v-cce54d4ea395";
+var ArtworkCard_default = __ceru_component4;
+var _hoisted_15 = {
   key: 0,
   class: "am-track-thumb"
 };
-var _hoisted_23 = ["src", "alt"];
-var _hoisted_32 = {
+var _hoisted_24 = ["src", "alt"];
+var _hoisted_33 = {
   key: 1,
   class: "am-track-thumb-fallback"
 };
-var _hoisted_42 = { class: "am-track-thumb-overlay" };
-var _hoisted_52 = {
+var _hoisted_43 = { class: "am-track-thumb-overlay" };
+var _hoisted_53 = {
   key: 1,
   class: "am-track-num"
 };
-var _hoisted_62 = { class: "num-txt" };
-var _hoisted_7 = { class: "am-track-body" };
-var _hoisted_8 = { class: "am-track-title-line" };
-var _hoisted_9 = ["title"];
+var _hoisted_63 = { class: "num-txt" };
+var _hoisted_73 = { class: "am-track-body" };
+var _hoisted_82 = { class: "am-track-title-line" };
+var _hoisted_92 = ["title"];
 var _hoisted_10 = {
   key: 0,
   class: "am-badge gold"
@@ -19984,14 +20899,14 @@ var _hoisted_11 = { class: "am-track-sub-line" };
 var _hoisted_122 = { key: 1 };
 var _hoisted_132 = { key: 1 };
 var _hoisted_142 = { class: "am-track-time" };
-var __ceru_component4 = /* @__PURE__ */ _defineComponent4({
+var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
   __name: "TrackRow",
   props: {
     track: { type: null, required: true },
     index: { type: Number, required: false },
     showCover: { type: Boolean, required: false }
   },
-  emits: ["play", "openArtist", "openAlbum"],
+  emits: ["play", "openArtist", "openAlbum", "contextmenu"],
   setup(__props, { emit: __emit }) {
     const emit = __emit;
     function formatDuration(ms) {
@@ -20002,125 +20917,141 @@ var __ceru_component4 = /* @__PURE__ */ _defineComponent4({
       return `${mm}:${ss}`;
     }
     return (_ctx, _cache) => {
-      return _openBlock4(), _createElementBlock4("div", {
-        class: "am-track-row",
-        onClick: _cache[2] || (_cache[2] = ($event) => emit("play", __props.track))
-      }, [
-        __props.showCover !== false ? (_openBlock4(), _createElementBlock4("div", _hoisted_14, [
-          __props.track.artworkUrl ? (_openBlock4(), _createElementBlock4("img", {
-            key: 0,
-            src: __props.track.artworkUrl,
-            alt: __props.track.title,
-            loading: "lazy"
-          }, null, 8, _hoisted_23)) : (_openBlock4(), _createElementBlock4("div", _hoisted_32, [
-            _createVNode2(_unref3(Music), { size: 16 })
-          ])),
-          _createElementVNode3("div", _hoisted_42, [
-            _createVNode2(_unref3(Play), {
-              size: 14,
+      return _openBlock5(), _createElementBlock5(
+        "div",
+        {
+          class: "am-track-row",
+          onClick: _cache[3] || (_cache[3] = ($event) => emit("play", __props.track)),
+          onContextmenu: _cache[4] || (_cache[4] = _withModifiers3((e) => emit("contextmenu", e, __props.track), ["prevent"]))
+        },
+        [
+          __props.showCover !== false ? (_openBlock5(), _createElementBlock5("div", _hoisted_15, [
+            __props.track.artworkUrl ? (_openBlock5(), _createElementBlock5("img", {
+              key: 0,
+              src: __props.track.artworkUrl,
+              alt: __props.track.title,
+              loading: "lazy"
+            }, null, 8, _hoisted_24)) : (_openBlock5(), _createElementBlock5("div", _hoisted_33, [
+              _createVNode2(_unref4(Music), { size: 16 })
+            ])),
+            _createElementVNode4("div", _hoisted_43, [
+              _createVNode2(_unref4(Play), {
+                size: 14,
+                fill: "currentColor",
+                style: { "margin-left": "1px" }
+              })
+            ])
+          ])) : (_openBlock5(), _createElementBlock5("div", _hoisted_53, [
+            _createElementVNode4(
+              "span",
+              _hoisted_63,
+              _toDisplayString4((__props.index ?? 0) + 1),
+              1
+              /* TEXT */
+            ),
+            _createVNode2(_unref4(Play), {
+              size: 13,
               fill: "currentColor",
-              style: { "margin-left": "1px" }
+              class: "num-play"
             })
-          ])
-        ])) : (_openBlock4(), _createElementBlock4("div", _hoisted_52, [
-          _createElementVNode3(
+          ])),
+          _createElementVNode4("div", _hoisted_73, [
+            _createElementVNode4("div", _hoisted_82, [
+              _createElementVNode4("span", {
+                class: "am-track-name",
+                title: __props.track.title
+              }, _toDisplayString4(__props.track.title), 9, _hoisted_92),
+              __props.track.vip ? (_openBlock5(), _createElementBlock5("span", _hoisted_10, "VIP")) : _createCommentVNode5("v-if", true)
+            ]),
+            _createElementVNode4("div", _hoisted_11, [
+              __props.track.artists?.[0]?.mid ? (_openBlock5(), _createElementBlock5(
+                "span",
+                {
+                  key: 0,
+                  class: "am-link",
+                  onClick: _cache[0] || (_cache[0] = _withModifiers3(($event) => emit("openArtist", __props.track.artists[0].mid, __props.track.artists[0].name || __props.track.artist), ["stop"]))
+                },
+                _toDisplayString4(__props.track.artist),
+                1
+                /* TEXT */
+              )) : (_openBlock5(), _createElementBlock5(
+                "span",
+                _hoisted_122,
+                _toDisplayString4(__props.track.artist),
+                1
+                /* TEXT */
+              )),
+              __props.track.albumTitle ? (_openBlock5(), _createElementBlock5(
+                _Fragment4,
+                { key: 2 },
+                [
+                  _cache[5] || (_cache[5] = _createElementVNode4(
+                    "span",
+                    { class: "am-dot" },
+                    "\xB7",
+                    -1
+                    /* CACHED */
+                  )),
+                  __props.track.albumMid ? (_openBlock5(), _createElementBlock5(
+                    "span",
+                    {
+                      key: 0,
+                      class: "am-link",
+                      onClick: _cache[1] || (_cache[1] = _withModifiers3(($event) => emit("openAlbum", __props.track.albumMid, __props.track.albumTitle, __props.track.artworkUrl, __props.track.artist), ["stop"]))
+                    },
+                    _toDisplayString4(__props.track.albumTitle),
+                    1
+                    /* TEXT */
+                  )) : (_openBlock5(), _createElementBlock5(
+                    "span",
+                    _hoisted_132,
+                    _toDisplayString4(__props.track.albumTitle),
+                    1
+                    /* TEXT */
+                  ))
+                ],
+                64
+                /* STABLE_FRAGMENT */
+              )) : _createCommentVNode5("v-if", true)
+            ])
+          ]),
+          _createElementVNode4("button", {
+            type: "button",
+            class: "am-track-more",
+            title: "\u66F4\u591A\u64CD\u4F5C",
+            "aria-label": "\u66F4\u591A\u64CD\u4F5C",
+            onClick: _cache[2] || (_cache[2] = _withModifiers3((e) => emit("contextmenu", e, __props.track), ["stop"]))
+          }, [
+            _createVNode2(_unref4(Ellipsis), { size: 14.5 })
+          ]),
+          _createElementVNode4(
             "span",
-            _hoisted_62,
-            _toDisplayString3((__props.index ?? 0) + 1),
+            _hoisted_142,
+            _toDisplayString4(formatDuration(__props.track.durationMs)),
             1
             /* TEXT */
-          ),
-          _createVNode2(_unref3(Play), {
-            size: 13,
-            fill: "currentColor",
-            class: "num-play"
-          })
-        ])),
-        _createElementVNode3("div", _hoisted_7, [
-          _createElementVNode3("div", _hoisted_8, [
-            _createElementVNode3("span", {
-              class: "am-track-name",
-              title: __props.track.title
-            }, _toDisplayString3(__props.track.title), 9, _hoisted_9),
-            __props.track.vip ? (_openBlock4(), _createElementBlock4("span", _hoisted_10, "VIP")) : _createCommentVNode4("v-if", true)
-          ]),
-          _createElementVNode3("div", _hoisted_11, [
-            __props.track.artists?.[0]?.mid ? (_openBlock4(), _createElementBlock4(
-              "span",
-              {
-                key: 0,
-                class: "am-link",
-                onClick: _cache[0] || (_cache[0] = _withModifiers2(($event) => emit("openArtist", __props.track.artists[0].mid), ["stop"]))
-              },
-              _toDisplayString3(__props.track.artist),
-              1
-              /* TEXT */
-            )) : (_openBlock4(), _createElementBlock4(
-              "span",
-              _hoisted_122,
-              _toDisplayString3(__props.track.artist),
-              1
-              /* TEXT */
-            )),
-            __props.track.albumTitle ? (_openBlock4(), _createElementBlock4(
-              _Fragment2,
-              { key: 2 },
-              [
-                _cache[3] || (_cache[3] = _createElementVNode3(
-                  "span",
-                  { class: "am-dot" },
-                  "\xB7",
-                  -1
-                  /* CACHED */
-                )),
-                __props.track.albumMid ? (_openBlock4(), _createElementBlock4(
-                  "span",
-                  {
-                    key: 0,
-                    class: "am-link",
-                    onClick: _cache[1] || (_cache[1] = _withModifiers2(($event) => emit("openAlbum", __props.track.albumMid), ["stop"]))
-                  },
-                  _toDisplayString3(__props.track.albumTitle),
-                  1
-                  /* TEXT */
-                )) : (_openBlock4(), _createElementBlock4(
-                  "span",
-                  _hoisted_132,
-                  _toDisplayString3(__props.track.albumTitle),
-                  1
-                  /* TEXT */
-                ))
-              ],
-              64
-              /* STABLE_FRAGMENT */
-            )) : _createCommentVNode4("v-if", true)
-          ])
-        ]),
-        _createElementVNode3(
-          "span",
-          _hoisted_142,
-          _toDisplayString3(formatDuration(__props.track.durationMs)),
-          1
-          /* TEXT */
-        )
-      ]);
+          )
+        ],
+        32
+        /* NEED_HYDRATION */
+      );
     };
   }
 });
-__ceru_component4.__scopeId = "data-v-61cf63b1a32e";
-var TrackRow_default = __ceru_component4;
-var _hoisted_15 = ["data-theme"];
-var _hoisted_24 = { class: "am-discover-topbar" };
-var _hoisted_33 = { class: "am-discover-greeting" };
-var _hoisted_43 = { class: "am-section-sub" };
-var _hoisted_53 = {
+__ceru_component5.__scopeId = "data-v-66830274f17e";
+var TrackRow_default = __ceru_component5;
+var _hoisted_16 = ["data-theme"];
+var _hoisted_25 = { class: "am-discover-topbar" };
+var _hoisted_34 = { class: "am-discover-greeting" };
+var _hoisted_44 = { class: "am-section-sub" };
+var _hoisted_54 = {
   key: 0,
   class: "am-skeleton-grid"
 };
-var _hoisted_63 = { class: "am-station-grid" };
-var _hoisted_72 = { class: "am-station-top" };
-var _hoisted_82 = { class: "am-station-eyebrow" };
-var _hoisted_92 = { class: "am-station-name" };
+var _hoisted_64 = { class: "am-station-grid" };
+var _hoisted_74 = { class: "am-station-top" };
+var _hoisted_83 = { class: "am-station-eyebrow" };
+var _hoisted_93 = { class: "am-station-name" };
 var _hoisted_102 = { class: "am-station-caption" };
 var _hoisted_112 = {
   key: 0,
@@ -20133,7 +21064,7 @@ var _hoisted_133 = {
 };
 var _hoisted_143 = ["src"];
 var _hoisted_152 = { class: "am-station-foot" };
-var _hoisted_16 = { class: "am-station-meta" };
+var _hoisted_162 = { class: "am-station-meta" };
 var _hoisted_17 = {
   type: "button",
   class: "am-station-play",
@@ -20149,7 +21080,7 @@ var _hoisted_21 = { class: "am-station-caption" };
 var _hoisted_222 = ["disabled"];
 var _hoisted_232 = ["disabled"];
 var _hoisted_242 = ["disabled", "aria-label"];
-var _hoisted_25 = { class: "am-station-top" };
+var _hoisted_252 = { class: "am-station-top" };
 var _hoisted_26 = { class: "am-station-eyebrow" };
 var _hoisted_27 = { class: "am-station-name" };
 var _hoisted_28 = {
@@ -20164,7 +21095,7 @@ var _hoisted_31 = {
 };
 var _hoisted_322 = { class: "am-section-head" };
 var _hoisted_332 = { class: "am-section-title" };
-var _hoisted_34 = { class: "am-cover-grid" };
+var _hoisted_342 = { class: "am-cover-grid" };
 var _hoisted_35 = {
   key: 3,
   class: "am-section"
@@ -20172,7 +21103,11 @@ var _hoisted_35 = {
 var _hoisted_36 = { class: "am-section-head" };
 var _hoisted_37 = { class: "am-shelf-left" };
 var _hoisted_38 = { class: "am-shelf-right" };
-var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
+var _hoisted_39 = {
+  key: 0,
+  style: { "position": "sticky", "bottom": "14px", "margin": "8px auto 0", "width": "fit-content", "max-width": "90%", "padding": "7px 14px", "border-radius": "999px", "background": "var(--am-surface-glass)", "backdrop-filter": "blur(20px) saturate(180%)", "border": "1px solid var(--am-border-strong)", "box-shadow": "var(--am-shadow-lg)", "color": "var(--am-fg)", "font-size": "12.5px", "font-weight": "500", "z-index": "40", "pointer-events": "none" }
+};
+var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
   __name: "DiscoverRecommendView",
   setup(__props) {
     const theme = useView().theme;
@@ -20183,18 +21118,19 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
     const refreshRadarAction = useAction("recommend.radarRefresh");
     const playAction = useAction("play");
     const openPlaylistAction = useAction("playlist.open");
+    const prefetchPlaylistAction = useAction("playlist.prefetch");
+    const playPlaylistAction = useAction("playlist.play");
     const importPlaylistCardAction = useAction("playlist.import.card");
+    const likeQqTrackAction = useAction("track.likeQq");
     const startRadioAction = useAction("radio.start");
     const stopRadioAction = useAction("radio.stop");
-    const openHubArtistAction = useAction("hub.exploreArtist");
-    const openHubAlbumAction = useAction("hub.exploreAlbum");
     const openHubAction = useAction("hub.open");
-    const activeTrackShelf = ref3("daily");
-    const showAllTracks = ref3(false);
-    const loadingInitial = ref3(false);
-    const refreshingAll = ref3(false);
-    const refreshingRadar = ref3(false);
-    const radioBusy = ref3(false);
+    const activeTrackShelf = ref4("daily");
+    const showAllTracks = ref4(false);
+    const loadingInitial = ref4(false);
+    const refreshingAll = ref4(false);
+    const refreshingRadar = ref4(false);
+    const radioBusy = ref4(false);
     const trackShelfTabs = computed(() => {
       const tabs = [];
       if ((state.value?.dailyTracks?.length || 0) > 0) {
@@ -20310,17 +21246,190 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
     function importPlaylist(pl) {
       void importPlaylistCardAction({ ref: pl.ref });
     }
-    async function jumpToArtist(artistMid) {
+    const playingPlaylistId = ref4(null);
+    const miniToast = ref4("");
+    let miniToastTimer = null;
+    const ctxMenu = ref4({
+      open: false,
+      x: 0,
+      y: 0,
+      header: void 0,
+      items: [],
+      handlers: {}
+    });
+    function showMiniToast(msg) {
+      miniToast.value = msg;
+      if (miniToastTimer) clearTimeout(miniToastTimer);
+      miniToastTimer = setTimeout(() => {
+        miniToast.value = "";
+      }, 2600);
+    }
+    function closeCtxMenu() {
+      ctxMenu.value.open = false;
+    }
+    function handleCtxMenuSelect(id) {
+      const fn = ctxMenu.value.handlers[id];
+      if (fn) void fn();
+    }
+    async function copyTextSafe(text, label) {
+      try {
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          showMiniToast(`\u5DF2\u590D\u5236${label}`);
+          return;
+        }
+      } catch {
+      }
+      showMiniToast(`${label}\uFF1A${text}`);
+    }
+    function handlePrefetchPlaylist(pl) {
+      void prefetchPlaylistAction({ ref: pl.ref, id: pl.id }).catch(() => void 0);
+    }
+    async function handleDirectPlayPlaylist(pl) {
+      if (playingPlaylistId.value) return;
+      playingPlaylistId.value = pl.id;
+      try {
+        const res = await playPlaylistAction({ ref: pl.ref, id: pl.id });
+        showMiniToast(
+          res?.count ? `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.title}\u300D(${res.count} \u9996)` : `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.title}\u300D`
+        );
+      } catch (err) {
+        showMiniToast(err instanceof Error ? err.message : "\u64AD\u653E\u6B4C\u5355\u5931\u8D25");
+      } finally {
+        if (playingPlaylistId.value === pl.id) {
+          playingPlaylistId.value = null;
+        }
+      }
+    }
+    function openPlaylistMenu(e, pl) {
+      const shareId = String(pl.ref?.id || pl.id).replace(/^dir:/, "");
+      const shareUrl = `https://y.qq.com/n/ryqq/playlist/${encodeURIComponent(shareId)}`;
+      ctxMenu.value = {
+        open: true,
+        x: e.clientX,
+        y: e.clientY,
+        header: {
+          title: pl.title,
+          subtitle: pl.author || (pl.trackCount ? `${pl.trackCount} \u9996\u66F2\u76EE` : "QQ\u97F3\u4E50\u63A8\u8350\u6B4C\u5355"),
+          coverUrl: pl.artworkUrl || void 0
+        },
+        items: [
+          { id: "play", label: "\u7ACB\u5373\u64AD\u653E\u6B4C\u5355", icon: markRaw(Play) },
+          { id: "open", label: "\u6253\u5F00\u6B4C\u5355\u8BE6\u60C5", icon: markRaw(ExternalLink) },
+          { id: "import", label: "\u5BFC\u5165\u5230\u6F9C\u97F3\u672C\u5730\u6B4C\u5355", icon: markRaw(ListPlus), dividerBefore: true },
+          { id: "copy", label: "\u590D\u5236\u6B4C\u5355\u94FE\u63A5", icon: markRaw(Copy), dividerBefore: true }
+        ],
+        handlers: {
+          play: () => handleDirectPlayPlaylist(pl),
+          open: () => openPlaylist(pl),
+          import: () => importPlaylist(pl),
+          copy: () => copyTextSafe(shareUrl, "\u6B4C\u5355\u94FE\u63A5")
+        }
+      };
+    }
+    function openTrackMenu(e, track, list) {
+      const primaryArtist = track.artists?.[0];
+      const shareUrl = `https://y.qq.com/n/ryqq/songDetail/${encodeURIComponent(track.id)}`;
+      ctxMenu.value = {
+        open: true,
+        x: e.clientX,
+        y: e.clientY,
+        header: {
+          title: track.title,
+          subtitle: track.artist || track.albumTitle,
+          coverUrl: track.artworkUrl || void 0
+        },
+        items: [
+          { id: "play", label: "\u7ACB\u5373\u64AD\u653E", icon: markRaw(Play) },
+          { id: "radio", label: "\u4EE5\u6B64\u66F2\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38", icon: markRaw(Radio) },
+          {
+            id: "like",
+            label: "\u6536\u85CF\u5230 QQ\u97F3\u4E50\u300C\u6211\u559C\u6B22\u300D",
+            icon: markRaw(Heart),
+            disabled: !state.value?.signedIn,
+            dividerBefore: true
+          },
+          {
+            id: "artist",
+            label: primaryArtist?.name ? `\u67E5\u770B\u6B4C\u624B \xB7 ${primaryArtist.name}` : "\u67E5\u770B\u6B4C\u624B",
+            icon: markRaw(UserRound),
+            disabled: !primaryArtist?.mid,
+            dividerBefore: true
+          },
+          {
+            id: "album",
+            label: track.albumTitle ? `\u67E5\u770B\u4E13\u8F91 \xB7 ${track.albumTitle}` : "\u67E5\u770B\u4E13\u8F91",
+            icon: markRaw(Disc3),
+            disabled: !track.albumMid
+          },
+          { id: "copy", label: "\u590D\u5236\u6B4C\u66F2\u94FE\u63A5", icon: markRaw(Copy), dividerBefore: true }
+        ],
+        handlers: {
+          play: async () => {
+            await playAction({
+              refs: list.map((item) => item.ref),
+              ref: track.ref
+            });
+          },
+          radio: async () => {
+            await playAction({
+              refs: list.map((item) => item.ref),
+              ref: track.ref
+            });
+            await startRadioAction({ mode: "current" });
+            showMiniToast(`\u5DF2\u56F4\u7ED5\u300C${track.title}\u300D\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38`);
+          },
+          like: async () => {
+            try {
+              const res = await likeQqTrackAction({
+                songMid: track.id,
+                liked: true,
+                songId: track.songId
+              });
+              showMiniToast(res?.message || `\u5DF2\u6536\u85CF\u300C${track.title}\u300D\u5230 QQ\u97F3\u4E50\u300C\u6211\u559C\u6B22\u300D`);
+            } catch (err) {
+              showMiniToast(err instanceof Error ? err.message : "\u6536\u85CF\u5230 QQ\u97F3\u4E50\u5931\u8D25");
+            }
+          },
+          artist: () => {
+            if (primaryArtist?.mid) {
+              jumpToArtist(primaryArtist.mid, primaryArtist.name);
+            }
+          },
+          album: () => {
+            if (track.albumMid) {
+              jumpToAlbum(track.albumMid, track.albumTitle, track.artworkUrl, track.artist);
+            }
+          },
+          copy: () => copyTextSafe(shareUrl, "\u6B4C\u66F2\u94FE\u63A5")
+        }
+      };
+    }
+    function jumpToArtist(artistMid, artistName) {
       if (!artistMid) return;
-      await openHubArtistAction({ singerMid: artistMid });
-      await openHubAction({ tab: "explore" });
+      void openHubAction({
+        tab: "explore",
+        pendingExploreTarget: {
+          kind: "artist",
+          mid: artistMid,
+          name: artistName
+        }
+      });
     }
-    async function jumpToAlbum(albumMid) {
+    function jumpToAlbum(albumMid, albumTitle, artworkUrl, artistName) {
       if (!albumMid) return;
-      await openHubAlbumAction({ albumMid });
-      await openHubAction({ tab: "explore" });
+      void openHubAction({
+        tab: "explore",
+        pendingExploreTarget: {
+          kind: "album",
+          mid: albumMid,
+          title: albumTitle,
+          artworkUrl,
+          artistName
+        }
+      });
     }
-    onMounted2(async () => {
+    onMounted3(async () => {
       if (!state.value?.loaded) {
         loadingInitial.value = true;
       }
@@ -20333,32 +21442,39 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
         loadingInitial.value = false;
       }
     });
+    onBeforeUnmount4(() => {
+      if (miniToastTimer) {
+        clearTimeout(miniToastTimer);
+        miniToastTimer = null;
+      }
+    });
     return (_ctx, _cache) => {
-      return _openBlock5(), _createElementBlock5("div", {
-        class: _normalizeClass4(["am-viewport", { "am-home-bleed": !_unref4(isIsolatedFrame) }]),
-        "data-theme": _unref4(theme)
+      return _openBlock6(), _createElementBlock6("div", {
+        class: _normalizeClass5(["am-viewport", { "am-home-bleed": !_unref5(isIsolatedFrame) }]),
+        "data-theme": _unref5(theme),
+        onScroll: closeCtxMenu
       }, [
-        _createElementVNode4(
+        _createElementVNode5(
           "div",
           {
             class: "am-page-inner",
-            style: _normalizeStyle2(_unref4(isIsolatedFrame) ? { paddingInline: "4px" } : void 0)
+            style: _normalizeStyle3(_unref5(isIsolatedFrame) ? { paddingInline: "4px" } : void 0)
           },
           [
-            _createCommentVNode5(" Subtle Editorial Subheader "),
-            _createElementVNode4("div", _hoisted_24, [
-              _createElementVNode4("div", _hoisted_33, [
-                _cache[13] || (_cache[13] = _createElementVNode4(
+            _createCommentVNode6(" Subtle Editorial Subheader "),
+            _createElementVNode5("div", _hoisted_25, [
+              _createElementVNode5("div", _hoisted_34, [
+                _cache[14] || (_cache[14] = _createElementVNode5(
                   "span",
                   { class: "am-greeting-title" },
                   "\u7CBE\u9009\u7535\u53F0\u4E0E\u79C1\u4EAB",
                   -1
                   /* CACHED */
                 )),
-                _createElementVNode4(
+                _createElementVNode5(
                   "span",
-                  _hoisted_43,
-                  _toDisplayString4(_unref4(state).signedIn ? `\u4E3A ${_unref4(state).nickname || "\u4F60"} \u5B9E\u65F6\u5B9A\u5236` : "\u767B\u5F55\u53F3\u4E0A\u89D2 QQ\u97F3\u4E50\u8D26\u53F7\u53EF\u89E3\u9501\u4E13\u5C5E\u6BCF\u65E5 30 \u9996"),
+                  _hoisted_44,
+                  _toDisplayString5(_unref5(state).signedIn ? `\u4E3A ${_unref5(state).nickname || "\u4F60"} \u5B9E\u65F6\u5B9A\u5236` : "\u767B\u5F55\u53F3\u4E0A\u89D2 QQ\u97F3\u4E50\u8D26\u53F7\u53EF\u89E3\u9501\u4E13\u5C5E\u6BCF\u65E5 30 \u9996"),
                   1
                   /* TEXT */
                 )
@@ -20370,12 +21486,12 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                 title: "\u5237\u65B0\u5168\u90E8\u63A8\u8350",
                 onClick: handleRefreshAll
               }, {
-                default: _withCtx(() => [
-                  !refreshingAll.value ? (_openBlock5(), _createBlock3(_unref4(RefreshCw), {
+                default: _withCtx2(() => [
+                  !refreshingAll.value ? (_openBlock6(), _createBlock4(_unref5(RefreshCw), {
                     key: 0,
                     size: 13.5
-                  })) : _createCommentVNode5("v-if", true),
-                  _cache[14] || (_cache[14] = _createElementVNode4(
+                  })) : _createCommentVNode6("v-if", true),
+                  _cache[15] || (_cache[15] = _createElementVNode5(
                     "span",
                     null,
                     "\u5237\u65B0",
@@ -20387,13 +21503,13 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                 /* STABLE */
               }, 8, ["loading"])
             ]),
-            _createCommentVNode5(" Loading Skeleton "),
-            loadingInitial.value && !_unref4(state).loaded ? (_openBlock5(), _createElementBlock5("div", _hoisted_53, [
-              (_openBlock5(), _createElementBlock5(
-                _Fragment3,
+            _createCommentVNode6(" Loading Skeleton "),
+            loadingInitial.value && !_unref5(state).loaded ? (_openBlock6(), _createElementBlock6("div", _hoisted_54, [
+              (_openBlock6(), _createElementBlock6(
+                _Fragment5,
                 null,
-                _renderList2(3, (n) => {
-                  return _createElementVNode4("div", {
+                _renderList3(3, (n) => {
+                  return _createElementVNode5("div", {
                     key: n,
                     class: "am-skeleton-station"
                   });
@@ -20401,52 +21517,52 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                 64
                 /* STABLE_FRAGMENT */
               ))
-            ])) : (_openBlock5(), _createElementBlock5(
-              _Fragment3,
+            ])) : (_openBlock6(), _createElementBlock6(
+              _Fragment5,
               { key: 1 },
               [
-                _createCommentVNode5(" Apple Music Editorial Station Hero Cards (3-Column) "),
-                _createElementVNode4("section", _hoisted_63, [
-                  _createCommentVNode5(" Card 1: Daily 30 "),
-                  _createElementVNode4("article", {
+                _createCommentVNode6(" Apple Music Editorial Station Hero Cards (3-Column) "),
+                _createElementVNode5("section", _hoisted_64, [
+                  _createCommentVNode6(" Card 1: Daily 30 "),
+                  _createElementVNode5("article", {
                     class: "am-station-card daily",
                     onClick: _cache[0] || (_cache[0] = ($event) => playTrackList(
-                      _unref4(state).dailyTracks?.length ? _unref4(state).dailyTracks : currentShelfTracks.value
+                      _unref5(state).dailyTracks?.length ? _unref5(state).dailyTracks : currentShelfTracks.value
                     ))
                   }, [
-                    _createElementVNode4("div", _hoisted_72, [
-                      _createElementVNode4("div", null, [
-                        _createElementVNode4("div", _hoisted_82, [
-                          _createVNode3(_unref4(Sparkles), { size: 12 }),
-                          _createElementVNode4(
+                    _createElementVNode5("div", _hoisted_74, [
+                      _createElementVNode5("div", null, [
+                        _createElementVNode5("div", _hoisted_83, [
+                          _createVNode3(_unref5(Sparkles), { size: 12 }),
+                          _createElementVNode5(
                             "span",
                             null,
-                            _toDisplayString4(_unref4(state).signedIn ? "DAILY PICKS \xB7 \u6BCF\u65E5\u66F4\u65B0" : "FEATURED MIX"),
+                            _toDisplayString5(_unref5(state).signedIn ? "DAILY PICKS \xB7 \u6BCF\u65E5\u66F4\u65B0" : "FEATURED MIX"),
                             1
                             /* TEXT */
                           )
                         ]),
-                        _createElementVNode4(
+                        _createElementVNode5(
                           "h3",
-                          _hoisted_92,
-                          _toDisplayString4(_unref4(state).signedIn ? "\u4ECA\u65E5\u79C1\u4EAB 30 \u9996" : "\u70ED\u95E8\u7CBE\u9009\u66F2\u76EE"),
+                          _hoisted_93,
+                          _toDisplayString5(_unref5(state).signedIn ? "\u4ECA\u65E5\u79C1\u4EAB 30 \u9996" : "\u70ED\u95E8\u7CBE\u9009\u66F2\u76EE"),
                           1
                           /* TEXT */
                         ),
-                        _createElementVNode4(
+                        _createElementVNode5(
                           "p",
                           _hoisted_102,
-                          _toDisplayString4(_unref4(state).signedIn ? "\u8D34\u5408\u4F60\u7684\u8FD1\u671F\u542C\u6B4C\u53E3\u5473\uFF0C\u4E00\u952E\u7545\u542C" : `\u7CBE\u9009 ${currentShelfTracks.value.length || 20} \u9996\u5F53\u4E0B\u6D41\u884C\u70ED\u6B4C`),
+                          _toDisplayString5(_unref5(state).signedIn ? "\u8D34\u5408\u4F60\u7684\u8FD1\u671F\u542C\u6B4C\u53E3\u5473\uFF0C\u4E00\u952E\u7545\u542C" : `\u7CBE\u9009 ${currentShelfTracks.value.length || 20} \u9996\u5F53\u4E0B\u6D41\u884C\u70ED\u6B4C`),
                           1
                           /* TEXT */
                         )
                       ]),
-                      dailyCollageCovers.value.length >= 4 ? (_openBlock5(), _createElementBlock5("div", _hoisted_112, [
-                        (_openBlock5(true), _createElementBlock5(
-                          _Fragment3,
+                      dailyCollageCovers.value.length >= 4 ? (_openBlock6(), _createElementBlock6("div", _hoisted_112, [
+                        (_openBlock6(true), _createElementBlock6(
+                          _Fragment5,
                           null,
-                          _renderList2(dailyCollageCovers.value, (url, idx) => {
-                            return _openBlock5(), _createElementBlock5("img", {
+                          _renderList3(dailyCollageCovers.value, (url, idx) => {
+                            return _openBlock6(), _createElementBlock6("img", {
                               key: idx,
                               src: url,
                               alt: ""
@@ -20455,23 +21571,23 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                           128
                           /* KEYED_FRAGMENT */
                         ))
-                      ])) : dailyCollageCovers.value[0] ? (_openBlock5(), _createElementBlock5("div", _hoisted_133, [
-                        _createElementVNode4("img", {
+                      ])) : dailyCollageCovers.value[0] ? (_openBlock6(), _createElementBlock6("div", _hoisted_133, [
+                        _createElementVNode5("img", {
                           src: dailyCollageCovers.value[0],
                           alt: ""
                         }, null, 8, _hoisted_143)
-                      ])) : _createCommentVNode5("v-if", true)
+                      ])) : _createCommentVNode6("v-if", true)
                     ]),
-                    _createElementVNode4("div", _hoisted_152, [
-                      _createElementVNode4(
+                    _createElementVNode5("div", _hoisted_152, [
+                      _createElementVNode5(
                         "span",
-                        _hoisted_16,
-                        _toDisplayString4(_unref4(state).dailyTracks?.length || currentShelfTracks.value.length || 0) + " \u9996\u5355\u66F2 ",
+                        _hoisted_162,
+                        _toDisplayString5(_unref5(state).dailyTracks?.length || currentShelfTracks.value.length || 0) + " \u9996\u5355\u66F2 ",
                         1
                         /* TEXT */
                       ),
-                      _createElementVNode4("button", _hoisted_17, [
-                        _createVNode3(_unref4(Play), {
+                      _createElementVNode5("button", _hoisted_17, [
+                        _createVNode3(_unref5(Play), {
                           size: 16,
                           fill: "currentColor",
                           style: { "margin-left": "1.5px" }
@@ -20479,80 +21595,80 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                       ])
                     ])
                   ]),
-                  _createCommentVNode5(" Card 2: Personal Continuation Radio "),
-                  _createElementVNode4(
+                  _createCommentVNode6(" Card 2: Personal Continuation Radio "),
+                  _createElementVNode5(
                     "article",
                     {
-                      class: _normalizeClass4(["am-station-card radio", { live: _unref4(state).radio?.active }]),
+                      class: _normalizeClass5(["am-station-card radio", { live: _unref5(state).radio?.active }]),
                       onClick: _cache[4] || (_cache[4] = ($event) => toggleRadio("guess"))
                     },
                     [
-                      _createElementVNode4("div", _hoisted_18, [
-                        _createElementVNode4("div", null, [
-                          _createElementVNode4("div", _hoisted_19, [
-                            _unref4(state).radio?.active ? (_openBlock5(), _createElementBlock5("span", _hoisted_20, [..._cache[15] || (_cache[15] = [
-                              _createElementVNode4(
+                      _createElementVNode5("div", _hoisted_18, [
+                        _createElementVNode5("div", null, [
+                          _createElementVNode5("div", _hoisted_19, [
+                            _unref5(state).radio?.active ? (_openBlock6(), _createElementBlock6("span", _hoisted_20, [..._cache[16] || (_cache[16] = [
+                              _createElementVNode5(
                                 "span",
                                 null,
                                 null,
                                 -1
                                 /* CACHED */
                               ),
-                              _createElementVNode4(
+                              _createElementVNode5(
                                 "span",
                                 null,
                                 null,
                                 -1
                                 /* CACHED */
                               ),
-                              _createElementVNode4(
+                              _createElementVNode5(
                                 "span",
                                 null,
                                 null,
                                 -1
                                 /* CACHED */
                               ),
-                              _createElementVNode4(
+                              _createElementVNode5(
                                 "span",
                                 null,
                                 null,
                                 -1
                                 /* CACHED */
                               )
-                            ])])) : (_openBlock5(), _createBlock3(_unref4(Radio), {
+                            ])])) : (_openBlock6(), _createBlock4(_unref5(Radio), {
                               key: 1,
                               size: 12
                             })),
-                            _createElementVNode4(
+                            _createElementVNode5(
                               "span",
                               null,
-                              _toDisplayString4(_unref4(state).radio?.active ? "ON AIR \xB7 \u6B63\u5728\u6F2B\u6E38" : "PERSONAL STATION"),
+                              _toDisplayString5(_unref5(state).radio?.active ? "ON AIR \xB7 \u6B63\u5728\u6F2B\u6E38" : "PERSONAL STATION"),
                               1
                               /* TEXT */
                             )
                           ]),
-                          _cache[16] || (_cache[16] = _createElementVNode4(
+                          _cache[17] || (_cache[17] = _createElementVNode5(
                             "h3",
                             { class: "am-station-name" },
                             "\u79C1\u4EBA\u6F2B\u6E38\u7535\u53F0",
                             -1
                             /* CACHED */
                           )),
-                          _createElementVNode4("p", _hoisted_21, [
-                            _unref4(state).radio?.active ? (_openBlock5(), _createElementBlock5(
-                              _Fragment3,
+                          _createElementVNode5("p", _hoisted_21, [
+                            _unref5(state).radio?.active ? (_openBlock6(), _createElementBlock6(
+                              _Fragment5,
                               { key: 0 },
                               [
                                 _createTextVNode(
-                                  _toDisplayString4(_unref4(state).radio.mode === "current" && _unref4(state).radio.seedTitle ? `\u57FA\u4E8E\u300A${_unref4(state).radio.seedTitle}\u300B\u6F2B\u6E38 \xB7 \u5DF2\u7EED ${_unref4(state).radio.totalAppended} \u9996` : `\u731C\u4F60\u559C\u6B22\u65E0\u9650\u7EED\u64AD \xB7 \u5DF2\u7EED ${_unref4(state).radio.totalAppended} \u9996`),
+                                  _toDisplayString5(_unref5(state).radio.mode === "current" && _unref5(state).radio.seedTitle ? `\u57FA\u4E8E\u300A${_unref5(state).radio.seedTitle}\u300B\u6F2B\u6E38 \xB7 \u5DF2\u7EED ${_unref5(state).radio.totalAppended} \u9996` : `\u731C\u4F60\u559C\u6B22\u65E0\u9650\u7EED\u64AD \xB7 \u5DF2\u7EED ${_unref5(state).radio.totalAppended} \u9996`),
                                   1
                                   /* TEXT */
                                 )
                               ],
                               64
                               /* STABLE_FRAGMENT */
-                            )) : (_openBlock5(), _createElementBlock5(
-                              _Fragment3,
+                            )) : (_openBlock6(), _createElementBlock6(
+                              _Fragment5,
                               { key: 1 },
                               [
                                 _createTextVNode(" \u961F\u5C3E\u81EA\u52A8\u65E0\u611F\u7EED\u6B4C\uFF0C\u9000\u51FA\u4E00\u952E\u6062\u590D\u539F\u64AD\u653E\u961F\u5217 ")
@@ -20563,26 +21679,26 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                           ])
                         ])
                       ]),
-                      _createElementVNode4("div", {
+                      _createElementVNode5("div", {
                         class: "am-station-foot",
-                        onClick: _cache[3] || (_cache[3] = _withModifiers3(() => {
+                        onClick: _cache[3] || (_cache[3] = _withModifiers4(() => {
                         }, ["stop"]))
                       }, [
-                        !_unref4(state).radio?.active ? (_openBlock5(), _createElementBlock5("button", {
+                        !_unref5(state).radio?.active ? (_openBlock6(), _createElementBlock6("button", {
                           key: 0,
                           type: "button",
                           class: "am-station-chip",
                           disabled: radioBusy.value,
                           onClick: _cache[1] || (_cache[1] = ($event) => toggleRadio("current"))
-                        }, " \u6309\u5F53\u524D\u6B4C\u66F2\u76F8\u4F3C\u6F2B\u6E38 ", 8, _hoisted_222)) : (_openBlock5(), _createElementBlock5("button", {
+                        }, " \u6309\u5F53\u524D\u6B4C\u66F2\u76F8\u4F3C\u6F2B\u6E38 ", 8, _hoisted_222)) : (_openBlock6(), _createElementBlock6("button", {
                           key: 1,
                           type: "button",
                           class: "am-station-chip",
                           disabled: radioBusy.value,
                           onClick: stopAndRestoreRadio
                         }, [
-                          _createVNode3(_unref4(RotateCcw), { size: 12 }),
-                          _cache[17] || (_cache[17] = _createElementVNode4(
+                          _createVNode3(_unref5(RotateCcw), { size: 12 }),
+                          _cache[18] || (_cache[18] = _createElementVNode5(
                             "span",
                             null,
                             "\u9000\u51FA\u5E76\u8FD8\u539F\u961F\u5217",
@@ -20590,17 +21706,17 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                             /* CACHED */
                           ))
                         ], 8, _hoisted_232)),
-                        _createElementVNode4("button", {
+                        _createElementVNode5("button", {
                           type: "button",
                           class: "am-station-play",
                           disabled: radioBusy.value,
-                          "aria-label": _unref4(state).radio?.active ? "\u9000\u51FA\u6F2B\u6E38" : "\u5F00\u542F\u79C1\u4EBA\u6F2B\u6E38",
+                          "aria-label": _unref5(state).radio?.active ? "\u9000\u51FA\u6F2B\u6E38" : "\u5F00\u542F\u79C1\u4EBA\u6F2B\u6E38",
                           onClick: _cache[2] || (_cache[2] = ($event) => toggleRadio("guess"))
                         }, [
-                          _unref4(state).radio?.active ? (_openBlock5(), _createBlock3(_unref4(RotateCcw), {
+                          _unref5(state).radio?.active ? (_openBlock6(), _createBlock4(_unref5(RotateCcw), {
                             key: 0,
                             size: 15
-                          })) : (_openBlock5(), _createBlock3(_unref4(Play), {
+                          })) : (_openBlock6(), _createBlock4(_unref5(Play), {
                             key: 1,
                             size: 16,
                             fill: "currentColor",
@@ -20612,16 +21728,16 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                     2
                     /* CLASS */
                   ),
-                  _createCommentVNode5(" Card 3: Listening Radar "),
-                  _createElementVNode4("article", {
+                  _createCommentVNode6(" Card 3: Listening Radar "),
+                  _createElementVNode5("article", {
                     class: "am-station-card radar",
-                    onClick: _cache[7] || (_cache[7] = ($event) => playTrackList(_unref4(state).radarTracks?.length ? _unref4(state).radarTracks : currentShelfTracks.value))
+                    onClick: _cache[7] || (_cache[7] = ($event) => playTrackList(_unref5(state).radarTracks?.length ? _unref5(state).radarTracks : currentShelfTracks.value))
                   }, [
-                    _createElementVNode4("div", _hoisted_25, [
-                      _createElementVNode4("div", null, [
-                        _createElementVNode4("div", _hoisted_26, [
-                          _createVNode3(_unref4(Compass), { size: 12 }),
-                          _cache[18] || (_cache[18] = _createElementVNode4(
+                    _createElementVNode5("div", _hoisted_252, [
+                      _createElementVNode5("div", null, [
+                        _createElementVNode5("div", _hoisted_26, [
+                          _createVNode3(_unref5(Compass), { size: 12 }),
+                          _cache[19] || (_cache[19] = _createElementVNode5(
                             "span",
                             null,
                             "DISCOVERY RADAR",
@@ -20629,14 +21745,14 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                             /* CACHED */
                           ))
                         ]),
-                        _createElementVNode4(
+                        _createElementVNode5(
                           "h3",
                           _hoisted_27,
-                          _toDisplayString4(_unref4(state).radarTitle || "\u542C\u6B4C\u96F7\u8FBE"),
+                          _toDisplayString5(_unref5(state).radarTitle || "\u542C\u6B4C\u96F7\u8FBE"),
                           1
                           /* TEXT */
                         ),
-                        _cache[19] || (_cache[19] = _createElementVNode4(
+                        _cache[20] || (_cache[20] = _createElementVNode5(
                           "p",
                           { class: "am-station-caption" },
                           "\u4ECE\u719F\u6089\u65CB\u5F8B\u51FA\u53D1\uFF0C\u6316\u6398\u6F5C\u5728\u5B9D\u85CF\u5355\u66F2",
@@ -20644,29 +21760,29 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                           /* CACHED */
                         ))
                       ]),
-                      radarHeroCover.value ? (_openBlock5(), _createElementBlock5("div", _hoisted_28, [
-                        _createElementVNode4("img", {
+                      radarHeroCover.value ? (_openBlock6(), _createElementBlock6("div", _hoisted_28, [
+                        _createElementVNode5("img", {
                           src: radarHeroCover.value,
                           alt: ""
                         }, null, 8, _hoisted_29)
-                      ])) : _createCommentVNode5("v-if", true)
+                      ])) : _createCommentVNode6("v-if", true)
                     ]),
-                    _createElementVNode4("div", {
+                    _createElementVNode5("div", {
                       class: "am-station-foot",
-                      onClick: _cache[6] || (_cache[6] = _withModifiers3(() => {
+                      onClick: _cache[6] || (_cache[6] = _withModifiers4(() => {
                       }, ["stop"]))
                     }, [
-                      _createElementVNode4("button", {
+                      _createElementVNode5("button", {
                         type: "button",
                         class: "am-station-chip",
                         disabled: refreshingRadar.value,
                         onClick: handleRefreshRadar
                       }, [
-                        _createVNode3(_unref4(RefreshCw), {
+                        _createVNode3(_unref5(RefreshCw), {
                           size: 12,
-                          class: _normalizeClass4({ "am-spin": refreshingRadar.value })
+                          class: _normalizeClass5({ "am-spin": refreshingRadar.value })
                         }, null, 8, ["class"]),
-                        _cache[20] || (_cache[20] = _createElementVNode4(
+                        _cache[21] || (_cache[21] = _createElementVNode5(
                           "span",
                           null,
                           "\u6362\u4E00\u6279\u96F7\u8FBE",
@@ -20674,13 +21790,13 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                           /* CACHED */
                         ))
                       ], 8, _hoisted_30),
-                      _createElementVNode4("button", {
+                      _createElementVNode5("button", {
                         type: "button",
                         class: "am-station-play",
                         "aria-label": "\u64AD\u653E\u542C\u6B4C\u96F7\u8FBE",
-                        onClick: _cache[5] || (_cache[5] = ($event) => playTrackList(_unref4(state).radarTracks?.length ? _unref4(state).radarTracks : currentShelfTracks.value))
+                        onClick: _cache[5] || (_cache[5] = ($event) => playTrackList(_unref5(state).radarTracks?.length ? _unref5(state).radarTracks : currentShelfTracks.value))
                       }, [
-                        _createVNode3(_unref4(Play), {
+                        _createVNode3(_unref5(Play), {
                           size: 16,
                           fill: "currentColor",
                           style: { "margin-left": "1.5px" }
@@ -20693,50 +21809,56 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
               2112
               /* STABLE_FRAGMENT, DEV_ROOT_FRAGMENT */
             )),
-            _createCommentVNode5(" Shelf 2: Recommended Playlists (Apple Music Square Cover Grid) "),
-            _unref4(state).playlists?.length ? (_openBlock5(), _createElementBlock5("section", _hoisted_31, [
-              _createElementVNode4("div", _hoisted_322, [
-                _createElementVNode4(
+            _createCommentVNode6(" Shelf 2: Recommended Playlists (Apple Music Square Cover Grid) "),
+            _unref5(state).playlists?.length ? (_openBlock6(), _createElementBlock6("section", _hoisted_31, [
+              _createElementVNode5("div", _hoisted_322, [
+                _createElementVNode5(
                   "h2",
                   _hoisted_332,
-                  _toDisplayString4(_unref4(state).signedIn ? "\u4E3A\u4F60\u63A8\u8350\u6B4C\u5355" : "\u7CBE\u9009\u6B4C\u5355"),
+                  _toDisplayString5(_unref5(state).signedIn ? "\u4E3A\u4F60\u63A8\u8350\u6B4C\u5355" : "\u7CBE\u9009\u6B4C\u5355"),
                   1
                   /* TEXT */
                 )
               ]),
-              _createElementVNode4("div", _hoisted_34, [
-                (_openBlock5(true), _createElementBlock5(
-                  _Fragment3,
+              _createElementVNode5("div", _hoisted_342, [
+                (_openBlock6(true), _createElementBlock6(
+                  _Fragment5,
                   null,
-                  _renderList2(_unref4(state).playlists.slice(0, 12), (pl) => {
-                    return _openBlock5(), _createBlock3(ArtworkCard_default, {
+                  _renderList3(_unref5(state).playlists.slice(0, 12), (pl) => {
+                    return _openBlock6(), _createBlock4(ArtworkCard_default, {
                       key: pl.id,
                       title: pl.title,
                       subtitle: pl.subtitle,
                       "artwork-url": pl.artworkUrl,
                       badge: pl.trackCount ? `${pl.trackCount} \u9996` : void 0,
                       "show-import": "",
+                      "separate-play-action": "",
+                      "play-loading": playingPlaylistId.value === pl.id,
+                      "show-menu-button": "",
                       onOpen: ($event) => openPlaylist(pl),
-                      onImport: ($event) => importPlaylist(pl)
-                    }, null, 8, ["title", "subtitle", "artwork-url", "badge", "onOpen", "onImport"]);
+                      onPlay: ($event) => handleDirectPlayPlaylist(pl),
+                      onPrefetch: ($event) => handlePrefetchPlaylist(pl),
+                      onImport: ($event) => importPlaylist(pl),
+                      onContextmenu: (e) => openPlaylistMenu(e, pl)
+                    }, null, 8, ["title", "subtitle", "artwork-url", "badge", "play-loading", "onOpen", "onPlay", "onPrefetch", "onImport", "onContextmenu"]);
                   }),
                   128
                   /* KEYED_FRAGMENT */
                 ))
               ])
-            ])) : _createCommentVNode5("v-if", true),
-            _createCommentVNode5(" Shelf 3: 2-Column Apple Music Quick-Pick Track Grid "),
-            currentShelfTracks.value.length ? (_openBlock5(), _createElementBlock5("section", _hoisted_35, [
-              _createElementVNode4("div", _hoisted_36, [
-                _createElementVNode4("div", _hoisted_37, [
-                  _cache[21] || (_cache[21] = _createElementVNode4(
+            ])) : _createCommentVNode6("v-if", true),
+            _createCommentVNode6(" Shelf 3: 2-Column Apple Music Quick-Pick Track Grid "),
+            currentShelfTracks.value.length ? (_openBlock6(), _createElementBlock6("section", _hoisted_35, [
+              _createElementVNode5("div", _hoisted_36, [
+                _createElementVNode5("div", _hoisted_37, [
+                  _cache[22] || (_cache[22] = _createElementVNode5(
                     "h2",
                     { class: "am-section-title" },
                     "\u7CBE\u9009\u5355\u66F2",
                     -1
                     /* CACHED */
                   )),
-                  trackShelfTabs.value.length > 1 ? (_openBlock5(), _createBlock3(UiTabs_default, {
+                  trackShelfTabs.value.length > 1 ? (_openBlock6(), _createBlock4(UiTabs_default, {
                     key: 0,
                     modelValue: activeTrackShelf.value,
                     "onUpdate:modelValue": [
@@ -20745,46 +21867,46 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                     ],
                     options: trackShelfTabs.value,
                     size: "sm"
-                  }, null, 8, ["modelValue", "options"])) : _createCommentVNode5("v-if", true)
+                  }, null, 8, ["modelValue", "options"])) : _createCommentVNode6("v-if", true)
                 ]),
-                _createElementVNode4("div", _hoisted_38, [
-                  currentShelfTracks.value.length > 12 ? (_openBlock5(), _createBlock3(UiButton_default, {
+                _createElementVNode5("div", _hoisted_38, [
+                  currentShelfTracks.value.length > 12 ? (_openBlock6(), _createBlock4(UiButton_default, {
                     key: 0,
                     variant: "ghost",
                     size: "sm",
                     onClick: _cache[10] || (_cache[10] = ($event) => showAllTracks.value = !showAllTracks.value)
                   }, {
-                    default: _withCtx(() => [
-                      _createElementVNode4(
+                    default: _withCtx2(() => [
+                      _createElementVNode5(
                         "span",
                         null,
-                        _toDisplayString4(showAllTracks.value ? "\u6536\u8D77" : `\u5C55\u5F00\u5168\u90E8 ${currentShelfTracks.value.length} \u9996`),
+                        _toDisplayString5(showAllTracks.value ? "\u6536\u8D77" : `\u5C55\u5F00\u5168\u90E8 ${currentShelfTracks.value.length} \u9996`),
                         1
                         /* TEXT */
                       ),
-                      showAllTracks.value ? (_openBlock5(), _createBlock3(_unref4(ChevronUp), {
+                      showAllTracks.value ? (_openBlock6(), _createBlock4(_unref5(ChevronUp), {
                         key: 0,
                         size: 14
-                      })) : (_openBlock5(), _createBlock3(_unref4(ChevronDown), {
+                      })) : (_openBlock6(), _createBlock4(_unref5(ChevronDown), {
                         key: 1,
                         size: 14
                       }))
                     ]),
                     _: 1
                     /* STABLE */
-                  })) : _createCommentVNode5("v-if", true),
+                  })) : _createCommentVNode6("v-if", true),
                   _createVNode3(UiButton_default, {
                     variant: "secondary",
                     size: "sm",
                     pill: "",
                     onClick: _cache[11] || (_cache[11] = ($event) => playTrackList(currentShelfTracks.value))
                   }, {
-                    default: _withCtx(() => [
-                      _createVNode3(_unref4(Play), {
+                    default: _withCtx2(() => [
+                      _createVNode3(_unref5(Play), {
                         size: 12.5,
                         fill: "currentColor"
                       }),
-                      _cache[22] || (_cache[22] = _createElementVNode4(
+                      _cache[23] || (_cache[23] = _createElementVNode5(
                         "span",
                         null,
                         "\u64AD\u653E\u5168\u90E8",
@@ -20797,26 +21919,27 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                   })
                 ])
               ]),
-              _createVNode3(_Transition, {
+              _createVNode3(_Transition2, {
                 name: "am-fade-slide",
                 mode: "out-in"
               }, {
-                default: _withCtx(() => [
-                  (_openBlock5(), _createElementBlock5("div", {
+                default: _withCtx2(() => [
+                  (_openBlock6(), _createElementBlock6("div", {
                     key: activeTrackShelf.value,
                     class: "am-tracks-two-col"
                   }, [
-                    (_openBlock5(true), _createElementBlock5(
-                      _Fragment3,
+                    (_openBlock6(true), _createElementBlock6(
+                      _Fragment5,
                       null,
-                      _renderList2(visibleTracks.value, (track, idx) => {
-                        return _openBlock5(), _createBlock3(TrackRow_default, {
+                      _renderList3(visibleTracks.value, (track, idx) => {
+                        return _openBlock6(), _createBlock4(TrackRow_default, {
                           key: track.id,
                           track,
                           index: idx,
                           onPlay: _cache[12] || (_cache[12] = (t) => playTrackList(currentShelfTracks.value, t)),
                           onOpenArtist: jumpToArtist,
-                          onOpenAlbum: jumpToAlbum
+                          onOpenAlbum: jumpToAlbum,
+                          onContextmenu: _cache[13] || (_cache[13] = (e, t) => openTrackMenu(e, t, currentShelfTracks.value))
                         }, null, 8, ["track", "index"]);
                       }),
                       128
@@ -20827,44 +21950,69 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                 _: 1
                 /* STABLE */
               })
-            ])) : _createCommentVNode5("v-if", true)
+            ])) : _createCommentVNode6("v-if", true)
           ],
           4
           /* STYLE */
-        )
-      ], 10, _hoisted_15);
+        ),
+        _createVNode3(_Transition2, { name: "am-fade-slide" }, {
+          default: _withCtx2(() => [
+            miniToast.value ? (_openBlock6(), _createElementBlock6(
+              "div",
+              _hoisted_39,
+              _toDisplayString5(miniToast.value),
+              1
+              /* TEXT */
+            )) : _createCommentVNode6("v-if", true)
+          ]),
+          _: 1
+          /* STABLE */
+        }),
+        _createVNode3(UiContextMenu_default, {
+          open: ctxMenu.value.open,
+          x: ctxMenu.value.x,
+          y: ctxMenu.value.y,
+          header: ctxMenu.value.header,
+          items: ctxMenu.value.items,
+          onClose: closeCtxMenu,
+          onSelect: handleCtxMenuSelect
+        }, null, 8, ["open", "x", "y", "header", "items"])
+      ], 42, _hoisted_16);
     };
   }
 });
-__ceru_component5.__scopeId = "data-v-bf5ab8a980bb";
-var DiscoverRecommendView_default = __ceru_component5;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-discover-topbar[data-v-bf5ab8a980bb] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n}\n.am-discover-greeting[data-v-bf5ab8a980bb] {\n  display: flex;\n  align-items: baseline;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-greeting-title[data-v-bf5ab8a980bb] {\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n}\n.am-skeleton-grid[data-v-bf5ab8a980bb],\n.am-station-grid[data-v-bf5ab8a980bb] {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n@media (max-width: 960px) {\n  .am-skeleton-grid[data-v-bf5ab8a980bb],\n  .am-station-grid[data-v-bf5ab8a980bb] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-skeleton-station[data-v-bf5ab8a980bb] {\n  height: 168px;\n  border-radius: 16px;\n  background: var(--am-muted-surface);\n  animation: pulse-bf5ab8a980bb 1.5s ease-in-out infinite;\n}\n@keyframes pulse-bf5ab8a980bb {\n  0%, 100% {\n    opacity: 0.55;\n  }\n  50% {\n    opacity: 0.9;\n  }\n}\n.am-station-card[data-v-bf5ab8a980bb] {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  min-height: 170px;\n  padding: 18px 18px 15px;\n  border-radius: 16px;\n  color: #ffffff;\n  overflow: hidden;\n  cursor: pointer;\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 240ms var(--am-spring), box-shadow 240ms var(--am-spring);\n}\n.am-station-card[data-v-bf5ab8a980bb]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 16px;\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);\n  pointer-events: none;\n}\n.am-station-card[data-v-bf5ab8a980bb]:hover {\n  transform: translateY(-2.5px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-station-card[data-v-bf5ab8a980bb]:active {\n  transform: scale(0.988);\n}\n.am-station-card.daily[data-v-bf5ab8a980bb] {\n  background:\n    linear-gradient(\n      135deg,\n      #0f766e 0%,\n      #115e59 48%,\n      #134e4a 100%);\n}\n.am-station-card.radio[data-v-bf5ab8a980bb] {\n  background:\n    linear-gradient(\n      135deg,\n      #be123c 0%,\n      #9f1239 52%,\n      #4c0519 100%);\n}\n.am-station-card.radio.live[data-v-bf5ab8a980bb] {\n  background:\n    linear-gradient(\n      135deg,\n      #e11d48 0%,\n      #be123c 55%,\n      #881337 100%);\n}\n.am-station-card.radar[data-v-bf5ab8a980bb] {\n  background:\n    linear-gradient(\n      135deg,\n      #1d4ed8 0%,\n      #1e40af 52%,\n      #172554 100%);\n}\n.am-station-top[data-v-bf5ab8a980bb] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 14px;\n}\n.am-station-eyebrow[data-v-bf5ab8a980bb] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 10.5px;\n  font-weight: 700;\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n  color: rgba(255, 255, 255, 0.76);\n}\n.am-station-name[data-v-bf5ab8a980bb] {\n  margin: 6px 0 4px;\n  font-size: 19px;\n  font-weight: 730;\n  letter-spacing: -0.022em;\n  line-height: 1.25;\n}\n.am-station-caption[data-v-bf5ab8a980bb] {\n  margin: 0;\n  font-size: 12.2px;\n  line-height: 1.45;\n  color: rgba(255, 255, 255, 0.8);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n.am-mosaic[data-v-bf5ab8a980bb] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  grid-template-rows: 1fr 1fr;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-mosaic img[data-v-bf5ab8a980bb],\n.am-single-art img[data-v-bf5ab8a980bb] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-single-art[data-v-bf5ab8a980bb] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-station-foot[data-v-bf5ab8a980bb] {\n  margin-top: 14px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n}\n.am-station-meta[data-v-bf5ab8a980bb] {\n  font-size: 11.5px;\n  font-weight: 560;\n  color: rgba(255, 255, 255, 0.78);\n}\n.am-station-chip[data-v-bf5ab8a980bb] {\n  height: 28px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.2);\n  background: rgba(255, 255, 255, 0.14);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: #ffffff;\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 580;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition: background-color 160ms ease, transform 130ms var(--am-spring);\n}\n.am-station-chip[data-v-bf5ab8a980bb]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.am-station-chip[data-v-bf5ab8a980bb]:active:not(:disabled) {\n  transform: scale(0.96);\n}\n.am-station-play[data-v-bf5ab8a980bb] {\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n  cursor: pointer;\n  transition: transform 180ms var(--am-spring), background-color 160ms ease;\n}\n.am-station-card:hover .am-station-play[data-v-bf5ab8a980bb] {\n  background: rgba(255, 255, 255, 0.34);\n  transform: scale(1.06);\n}\n.am-shelf-left[data-v-bf5ab8a980bb],\n.am-shelf-right[data-v-bf5ab8a980bb] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.am-track-row[data-v-61cf63b1a32e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-61cf63b1a32e]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-61cf63b1a32e]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-61cf63b1a32e]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-61cf63b1a32e] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-61cf63b1a32e] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-61cf63b1a32e] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-61cf63b1a32e] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-61cf63b1a32e] {\n  opacity: 1;\n}\n.am-track-num[data-v-61cf63b1a32e] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-61cf63b1a32e] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-61cf63b1a32e] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-61cf63b1a32e] {\n  display: block;\n}\n.am-track-body[data-v-61cf63b1a32e] {\n  flex: 1;\n  min-width: 0;\n}\n.am-track-title-line[data-v-61cf63b1a32e] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-61cf63b1a32e] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-61cf63b1a32e] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-61cf63b1a32e] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-61cf63b1a32e]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-time[data-v-61cf63b1a32e] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n.am-art-card[data-v-2e87ca5bc184] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-2e87ca5bc184] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-2e87ca5bc184]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-2e87ca5bc184] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-2e87ca5bc184] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-2e87ca5bc184] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-2e87ca5bc184] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-2e87ca5bc184] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-2e87ca5bc184] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-2e87ca5bc184] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-2e87ca5bc184] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-2e87ca5bc184] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-2e87ca5bc184] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-2e87ca5bc184] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-2e87ca5bc184]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-2e87ca5bc184]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-2e87ca5bc184] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-2e87ca5bc184] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-2e87ca5bc184]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-art-meta[data-v-2e87ca5bc184] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-2e87ca5bc184] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-2e87ca5bc184] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active,\n.am-fade-slide-leave-active {\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-push-leave-active,\n.am-nav-pop-enter-active,\n.am-nav-pop-leave-active {\n  transition: opacity 220ms var(--am-spring), transform 240ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(DiscoverRecommendView_default,bridge);};};
+__ceru_component6.__scopeId = "data-v-3f6f75538526";
+var DiscoverRecommendView_default = __ceru_component6;
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-discover-topbar[data-v-3f6f75538526] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n}\n.am-discover-greeting[data-v-3f6f75538526] {\n  display: flex;\n  align-items: baseline;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-greeting-title[data-v-3f6f75538526] {\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n}\n.am-skeleton-grid[data-v-3f6f75538526],\n.am-station-grid[data-v-3f6f75538526] {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n@media (max-width: 960px) {\n  .am-skeleton-grid[data-v-3f6f75538526],\n  .am-station-grid[data-v-3f6f75538526] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-skeleton-station[data-v-3f6f75538526] {\n  height: 168px;\n  border-radius: 16px;\n  background: var(--am-muted-surface);\n  animation: pulse-3f6f75538526 1.5s ease-in-out infinite;\n}\n@keyframes pulse-3f6f75538526 {\n  0%, 100% {\n    opacity: 0.55;\n  }\n  50% {\n    opacity: 0.9;\n  }\n}\n.am-station-card[data-v-3f6f75538526] {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  min-height: 170px;\n  padding: 18px 18px 15px;\n  border-radius: 16px;\n  color: #ffffff;\n  overflow: hidden;\n  cursor: pointer;\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 240ms var(--am-spring), box-shadow 240ms var(--am-spring);\n}\n.am-station-card[data-v-3f6f75538526]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 16px;\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);\n  pointer-events: none;\n}\n.am-station-card[data-v-3f6f75538526]:hover {\n  transform: translateY(-2.5px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-station-card[data-v-3f6f75538526]:active {\n  transform: scale(0.988);\n}\n.am-station-card.daily[data-v-3f6f75538526] {\n  background:\n    linear-gradient(\n      135deg,\n      #0f766e 0%,\n      #115e59 48%,\n      #134e4a 100%);\n}\n.am-station-card.radio[data-v-3f6f75538526] {\n  background:\n    linear-gradient(\n      135deg,\n      #be123c 0%,\n      #9f1239 52%,\n      #4c0519 100%);\n}\n.am-station-card.radio.live[data-v-3f6f75538526] {\n  background:\n    linear-gradient(\n      135deg,\n      #e11d48 0%,\n      #be123c 55%,\n      #881337 100%);\n}\n.am-station-card.radar[data-v-3f6f75538526] {\n  background:\n    linear-gradient(\n      135deg,\n      #1d4ed8 0%,\n      #1e40af 52%,\n      #172554 100%);\n}\n.am-station-top[data-v-3f6f75538526] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 14px;\n}\n.am-station-eyebrow[data-v-3f6f75538526] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 10.5px;\n  font-weight: 700;\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n  color: rgba(255, 255, 255, 0.76);\n}\n.am-station-name[data-v-3f6f75538526] {\n  margin: 6px 0 4px;\n  font-size: 19px;\n  font-weight: 730;\n  letter-spacing: -0.022em;\n  line-height: 1.25;\n}\n.am-station-caption[data-v-3f6f75538526] {\n  margin: 0;\n  font-size: 12.2px;\n  line-height: 1.45;\n  color: rgba(255, 255, 255, 0.8);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n.am-mosaic[data-v-3f6f75538526] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  grid-template-rows: 1fr 1fr;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-mosaic img[data-v-3f6f75538526],\n.am-single-art img[data-v-3f6f75538526] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-single-art[data-v-3f6f75538526] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-station-foot[data-v-3f6f75538526] {\n  margin-top: 14px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n}\n.am-station-meta[data-v-3f6f75538526] {\n  font-size: 11.5px;\n  font-weight: 560;\n  color: rgba(255, 255, 255, 0.78);\n}\n.am-station-chip[data-v-3f6f75538526] {\n  height: 28px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.2);\n  background: rgba(255, 255, 255, 0.14);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: #ffffff;\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 580;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition: background-color 160ms ease, transform 130ms var(--am-spring);\n}\n.am-station-chip[data-v-3f6f75538526]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.am-station-chip[data-v-3f6f75538526]:active:not(:disabled) {\n  transform: scale(0.96);\n}\n.am-station-play[data-v-3f6f75538526] {\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n  cursor: pointer;\n  transition: transform 180ms var(--am-spring), background-color 160ms ease;\n}\n.am-station-card:hover .am-station-play[data-v-3f6f75538526] {\n  background: rgba(255, 255, 255, 0.34);\n  transform: scale(1.06);\n}\n.am-shelf-left[data-v-3f6f75538526],\n.am-shelf-right[data-v-3f6f75538526] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.am-track-row[data-v-66830274f17e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-66830274f17e]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-66830274f17e]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-66830274f17e]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-66830274f17e] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-66830274f17e] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-66830274f17e] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-66830274f17e] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-66830274f17e] {\n  opacity: 1;\n}\n.am-track-num[data-v-66830274f17e] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-66830274f17e] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-66830274f17e] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-66830274f17e] {\n  display: block;\n}\n.am-track-body[data-v-66830274f17e] {\n  flex: 1;\n  min-width: 0;\n}\n.am-track-title-line[data-v-66830274f17e] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-66830274f17e] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-66830274f17e] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-66830274f17e] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-66830274f17e]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-66830274f17e] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-66830274f17e],\n.am-track-row:focus-within .am-track-more[data-v-66830274f17e] {\n  opacity: 1;\n}\n.am-track-more[data-v-66830274f17e]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-66830274f17e] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active,\n.am-fade-slide-leave-active {\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-push-leave-active,\n.am-nav-pop-enter-active,\n.am-nav-pop-leave-active {\n  transition: opacity 220ms var(--am-spring), transform 240ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.am-art-card[data-v-cce54d4ea395] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-cce54d4ea395] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-cce54d4ea395]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-cce54d4ea395] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-cce54d4ea395] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-cce54d4ea395] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-cce54d4ea395] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-cce54d4ea395] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-cce54d4ea395] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-cce54d4ea395] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-cce54d4ea395] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-cce54d4ea395] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-cce54d4ea395],\n.am-art-card:focus-within .am-art-top-actions[data-v-cce54d4ea395] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-cce54d4ea395] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-cce54d4ea395]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-cce54d4ea395]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-cce54d4ea395] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-cce54d4ea395],\n.am-art-card:focus-within .am-art-play[data-v-cce54d4ea395] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-cce54d4ea395]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-cce54d4ea395] {\n  animation: amSpin-cce54d4ea395 0.8s linear infinite;\n}\n@keyframes amSpin-cce54d4ea395 {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-cce54d4ea395] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-cce54d4ea395] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-cce54d4ea395] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(DiscoverRecommendView_default,bridge);};};
 
 // Visible plugin surface: hub
 const ViewHubSurface = /* @ceru-self-contained */ function ViewHubSurface(__ceruDeps){
-const _defineComponent7 = __ceruDeps.vue["defineComponent"];
-const _unref5 = __ceruDeps.vue["unref"];
-const _createCommentVNode6 = __ceruDeps.vue["createCommentVNode"];
-const _openBlock7 = __ceruDeps.vue["openBlock"];
-const _createElementBlock7 = __ceruDeps.vue["createElementBlock"];
+const _defineComponent9 = __ceruDeps.vue["defineComponent"];
+const _unref6 = __ceruDeps.vue["unref"];
+const _createCommentVNode8 = __ceruDeps.vue["createCommentVNode"];
+const _openBlock9 = __ceruDeps.vue["openBlock"];
+const _createElementBlock9 = __ceruDeps.vue["createElementBlock"];
 const _createVNode4 = __ceruDeps.vue["createVNode"];
-const _toDisplayString5 = __ceruDeps.vue["toDisplayString"];
-const _createElementVNode6 = __ceruDeps.vue["createElementVNode"];
-const _createBlock4 = __ceruDeps.vue["createBlock"];
-const _withCtx2 = __ceruDeps.vue["withCtx"];
-const _normalizeClass5 = __ceruDeps.vue["normalizeClass"];
-const _Transition2 = __ceruDeps.vue["Transition"];
-const _renderList2 = __ceruDeps.vue["renderList"];
-const _Fragment3 = __ceruDeps.vue["Fragment"];
-const _normalizeStyle3 = __ceruDeps.vue["normalizeStyle"];
+const _toDisplayString6 = __ceruDeps.vue["toDisplayString"];
+const _createElementVNode8 = __ceruDeps.vue["createElementVNode"];
+const _createBlock5 = __ceruDeps.vue["createBlock"];
+const _withCtx3 = __ceruDeps.vue["withCtx"];
+const _normalizeClass7 = __ceruDeps.vue["normalizeClass"];
+const _Transition3 = __ceruDeps.vue["Transition"];
+const _normalizeStyle5 = __ceruDeps.vue["normalizeStyle"];
 const _vModelText = __ceruDeps.vue["vModelText"];
 const _withDirectives = __ceruDeps.vue["withDirectives"];
-const _withModifiers4 = __ceruDeps.vue["withModifiers"];
 const _createTextVNode = __ceruDeps.vue["createTextVNode"];
+const _Fragment6 = __ceruDeps.vue["Fragment"];
+const _renderList4 = __ceruDeps.vue["renderList"];
+const _withModifiers5 = __ceruDeps.vue["withModifiers"];
 const computed = __ceruDeps.vue["computed"];
-const onMounted3 = __ceruDeps.vue["onMounted"];
-const ref3 = __ceruDeps.vue["ref"];
-const watch2 = __ceruDeps.vue["watch"];
+const markRaw = __ceruDeps.vue["markRaw"];
+const nextTick3 = __ceruDeps.vue["nextTick"];
+const onBeforeUnmount5 = __ceruDeps.vue["onBeforeUnmount"];
+const onMounted4 = __ceruDeps.vue["onMounted"];
+const ref4 = __ceruDeps.vue["ref"];
+const watch4 = __ceruDeps.vue["watch"];
 const h2 = __ceruDeps.vue["h"];
 const h = __ceruDeps.vue["h"];
 const useAction = __ceruDeps.sdk["useAction"];
@@ -20915,27 +22063,59 @@ const _createBlock2 = __ceruDeps.vue["createBlock"];
 const onBeforeUnmount2 = __ceruDeps.vue["onBeforeUnmount"];
 const onMounted2 = __ceruDeps.vue["onMounted"];
 const _defineComponent5 = __ceruDeps.vue["defineComponent"];
-const _normalizeClass4 = __ceruDeps.vue["normalizeClass"];
 const _openBlock5 = __ceruDeps.vue["openBlock"];
 const _createElementBlock5 = __ceruDeps.vue["createElementBlock"];
 const _createCommentVNode4 = __ceruDeps.vue["createCommentVNode"];
 const _unref3 = __ceruDeps.vue["unref"];
 const _createBlock3 = __ceruDeps.vue["createBlock"];
-const _toDisplayString3 = __ceruDeps.vue["toDisplayString"];
-const _createVNode2 = __ceruDeps.vue["createVNode"];
-const _withModifiers2 = __ceruDeps.vue["withModifiers"];
+const _normalizeClass4 = __ceruDeps.vue["normalizeClass"];
 const _createElementVNode4 = __ceruDeps.vue["createElementVNode"];
+const _toDisplayString3 = __ceruDeps.vue["toDisplayString"];
+const _renderList2 = __ceruDeps.vue["renderList"];
+const _Fragment2 = __ceruDeps.vue["Fragment"];
+const _resolveDynamicComponent = __ceruDeps.vue["resolveDynamicComponent"];
+const _withModifiers2 = __ceruDeps.vue["withModifiers"];
+const _normalizeStyle3 = __ceruDeps.vue["normalizeStyle"];
+const _Transition2 = __ceruDeps.vue["Transition"];
+const _withCtx2 = __ceruDeps.vue["withCtx"];
+const nextTick2 = __ceruDeps.vue["nextTick"];
+const onBeforeUnmount3 = __ceruDeps.vue["onBeforeUnmount"];
+const onMounted3 = __ceruDeps.vue["onMounted"];
 const ref2 = __ceruDeps.vue["ref"];
+const watch2 = __ceruDeps.vue["watch"];
 const _defineComponent6 = __ceruDeps.vue["defineComponent"];
+const _normalizeClass5 = __ceruDeps.vue["normalizeClass"];
 const _openBlock6 = __ceruDeps.vue["openBlock"];
 const _createElementBlock6 = __ceruDeps.vue["createElementBlock"];
 const _createCommentVNode5 = __ceruDeps.vue["createCommentVNode"];
 const _unref4 = __ceruDeps.vue["unref"];
-const _createVNode3 = __ceruDeps.vue["createVNode"];
-const _createElementVNode5 = __ceruDeps.vue["createElementVNode"];
+const _createBlock4 = __ceruDeps.vue["createBlock"];
 const _toDisplayString4 = __ceruDeps.vue["toDisplayString"];
+const _createVNode2 = __ceruDeps.vue["createVNode"];
+const _Fragment3 = __ceruDeps.vue["Fragment"];
 const _withModifiers3 = __ceruDeps.vue["withModifiers"];
-const _Fragment2 = __ceruDeps.vue["Fragment"];
+const _createElementVNode5 = __ceruDeps.vue["createElementVNode"];
+const onBeforeUnmount4 = __ceruDeps.vue["onBeforeUnmount"];
+const ref3 = __ceruDeps.vue["ref"];
+const watch3 = __ceruDeps.vue["watch"];
+const _defineComponent7 = __ceruDeps.vue["defineComponent"];
+const _openBlock7 = __ceruDeps.vue["openBlock"];
+const _createElementBlock7 = __ceruDeps.vue["createElementBlock"];
+const _createCommentVNode6 = __ceruDeps.vue["createCommentVNode"];
+const _unref5 = __ceruDeps.vue["unref"];
+const _createVNode3 = __ceruDeps.vue["createVNode"];
+const _createElementVNode6 = __ceruDeps.vue["createElementVNode"];
+const _toDisplayString5 = __ceruDeps.vue["toDisplayString"];
+const _withModifiers4 = __ceruDeps.vue["withModifiers"];
+const _Fragment4 = __ceruDeps.vue["Fragment"];
+const _defineComponent8 = __ceruDeps.vue["defineComponent"];
+const _renderList3 = __ceruDeps.vue["renderList"];
+const _Fragment5 = __ceruDeps.vue["Fragment"];
+const _openBlock8 = __ceruDeps.vue["openBlock"];
+const _createElementBlock8 = __ceruDeps.vue["createElementBlock"];
+const _normalizeStyle4 = __ceruDeps.vue["normalizeStyle"];
+const _createElementVNode7 = __ceruDeps.vue["createElementVNode"];
+const _normalizeClass6 = __ceruDeps.vue["normalizeClass"];
 var hasA11yProp = (props) => {
   for (const prop in props) {
     if (prop.startsWith("aria-") || prop === "role" || prop === "title") {
@@ -21039,6 +22219,10 @@ var Clock3 = createLucideIcon("clock-3", [
   ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
   ["path", { d: "M12 6v6h4", key: "135r8i" }]
 ]);
+var Copy = createLucideIcon("copy", [
+  ["rect", { width: "14", height: "14", x: "8", y: "8", rx: "2", ry: "2", key: "17jyea" }],
+  ["path", { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2", key: "zix9uf" }]
+]);
 var Disc3 = createLucideIcon("disc-3", [
   ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
   ["path", { d: "M6 12c0-1.7.7-3.2 1.8-4.2", key: "oqkarx" }],
@@ -21049,6 +22233,16 @@ var Download = createLucideIcon("download", [
   ["path", { d: "M12 15V3", key: "m9g1x1" }],
   ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", key: "ih7n3h" }],
   ["path", { d: "m7 10 5 5 5-5", key: "brsn70" }]
+]);
+var Ellipsis = createLucideIcon("ellipsis", [
+  ["circle", { cx: "12", cy: "12", r: "1", key: "41hilf" }],
+  ["circle", { cx: "19", cy: "12", r: "1", key: "1wjl8i" }],
+  ["circle", { cx: "5", cy: "12", r: "1", key: "1pcz8c" }]
+]);
+var ExternalLink = createLucideIcon("external-link", [
+  ["path", { d: "M15 3h6v6", key: "1q9fwt" }],
+  ["path", { d: "M10 14 21 3", key: "gplh6r" }],
+  ["path", { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6", key: "a6xqqp" }]
 ]);
 var Heart = createLucideIcon("heart", [
   [
@@ -21063,6 +22257,13 @@ var Link2 = createLucideIcon("link-2", [
   ["path", { d: "M9 17H7A5 5 0 0 1 7 7h2", key: "8i5ue5" }],
   ["path", { d: "M15 7h2a5 5 0 1 1 0 10h-2", key: "1b9ql8" }],
   ["line", { x1: "8", x2: "16", y1: "12", y2: "12", key: "1jonct" }]
+]);
+var ListPlus = createLucideIcon("list-plus", [
+  ["path", { d: "M16 5H3", key: "m91uny" }],
+  ["path", { d: "M11 12H3", key: "51ecnj" }],
+  ["path", { d: "M16 19H3", key: "zzsher" }],
+  ["path", { d: "M18 9v6", key: "1twb98" }],
+  ["path", { d: "M21 12h-6", key: "bt1uis" }]
 ]);
 var LoaderCircle = createLucideIcon("loader-circle", [
   ["path", { d: "M21 12a9 9 0 1 1-6.219-8.56", key: "13zald" }]
@@ -21105,6 +22306,13 @@ var Play = createLucideIcon("play", [
 var Plus = createLucideIcon("plus", [
   ["path", { d: "M5 12h14", key: "1ays0h" }],
   ["path", { d: "M12 5v14", key: "s699le" }]
+]);
+var Radio = createLucideIcon("radio", [
+  ["path", { d: "M16.247 7.761a6 6 0 0 1 0 8.478", key: "1fwjs5" }],
+  ["path", { d: "M19.075 4.933a10 10 0 0 1 0 14.134", key: "ehdyv1" }],
+  ["path", { d: "M4.925 19.067a10 10 0 0 1 0-14.134", key: "1q22gi" }],
+  ["path", { d: "M7.753 16.239a6 6 0 0 1 0-8.478", key: "r2q7qm" }],
+  ["circle", { cx: "12", cy: "12", r: "2", key: "1c9p78" }]
 ]);
 var RefreshCw = createLucideIcon("refresh-cw", [
   ["path", { d: "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8", key: "v9h5vc" }],
@@ -21435,19 +22643,218 @@ var __ceru_component4 = /* @__PURE__ */ _defineComponent4({
 });
 __ceru_component4.__scopeId = "data-v-5d844ec0461e";
 var UiModal_default = __ceru_component4;
-var _hoisted_15 = ["src", "alt"];
-var _hoisted_23 = {
+var _hoisted_15 = {
+  key: 0,
+  class: "ui-ctx-header"
+};
+var _hoisted_23 = ["src", "alt"];
+var _hoisted_32 = { class: "ui-ctx-head-copy" };
+var _hoisted_42 = ["title"];
+var _hoisted_52 = ["title"];
+var _hoisted_6 = { class: "ui-ctx-list" };
+var _hoisted_7 = {
+  key: 0,
+  class: "ui-ctx-divider"
+};
+var _hoisted_8 = ["disabled", "onClick"];
+var _hoisted_9 = { class: "ui-ctx-label" };
+var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
+  __name: "UiContextMenu",
+  props: {
+    open: { type: Boolean, required: true },
+    x: { type: Number, required: true },
+    y: { type: Number, required: true },
+    header: { type: Object, required: false },
+    items: { type: Array, required: true }
+  },
+  emits: ["close", "select"],
+  setup(__props, { emit: __emit }) {
+    const props = __props;
+    const emit = __emit;
+    const backdropRef = ref2(null);
+    const panelRef = ref2(null);
+    const posLeft = ref2(12);
+    const posTop = ref2(12);
+    async function updatePosition() {
+      if (!props.open) return;
+      posLeft.value = Math.max(8, props.x);
+      posTop.value = Math.max(8, props.y);
+      await nextTick2();
+      const backdrop = backdropRef.value;
+      const panel = panelRef.value;
+      if (!backdrop || !panel) return;
+      const bRect = backdrop.getBoundingClientRect();
+      const pRect = panel.getBoundingClientRect();
+      const localX = props.x - bRect.left;
+      const localY = props.y - bRect.top;
+      const maxLeft = Math.max(8, bRect.width - pRect.width - 8);
+      const maxTop = Math.max(8, bRect.height - pRect.height - 8);
+      posLeft.value = Math.max(8, Math.min(localX, maxLeft));
+      posTop.value = Math.max(8, Math.min(localY, maxTop));
+    }
+    watch2(
+      () => [props.open, props.x, props.y, props.items.length],
+      () => {
+        void updatePosition();
+      },
+      { immediate: true }
+    );
+    function onKeydown(e) {
+      if (props.open && e.key === "Escape") {
+        emit("close");
+      }
+    }
+    function onWindowBlur() {
+      if (props.open) {
+        emit("close");
+      }
+    }
+    onMounted3(() => {
+      window.addEventListener("keydown", onKeydown);
+      window.addEventListener("blur", onWindowBlur);
+    });
+    onBeforeUnmount3(() => {
+      window.removeEventListener("keydown", onKeydown);
+      window.removeEventListener("blur", onWindowBlur);
+    });
+    function handleSelect(item) {
+      if (item.disabled) return;
+      emit("select", item.id);
+      emit("close");
+    }
+    return (_ctx, _cache) => {
+      return _openBlock5(), _createBlock3(_Transition2, { name: "ui-ctx-pop" }, {
+        default: _withCtx2(() => [
+          __props.open ? (_openBlock5(), _createElementBlock5(
+            "div",
+            {
+              key: 0,
+              ref_key: "backdropRef",
+              ref: backdropRef,
+              class: "ui-ctx-backdrop",
+              onClick: _cache[1] || (_cache[1] = _withModifiers2(($event) => emit("close"), ["self"])),
+              onContextmenu: _cache[2] || (_cache[2] = _withModifiers2(($event) => emit("close"), ["prevent", "self"]))
+            },
+            [
+              _createElementVNode4(
+                "div",
+                {
+                  ref_key: "panelRef",
+                  ref: panelRef,
+                  class: "ui-ctx-panel",
+                  role: "menu",
+                  style: _normalizeStyle3({ left: `${posLeft.value}px`, top: `${posTop.value}px` }),
+                  onContextmenu: _cache[0] || (_cache[0] = _withModifiers2(() => {
+                  }, ["prevent"]))
+                },
+                [
+                  __props.header ? (_openBlock5(), _createElementBlock5("div", _hoisted_15, [
+                    _createElementVNode4(
+                      "div",
+                      {
+                        class: _normalizeClass4(["ui-ctx-thumb", { favorite: __props.header.favorite }])
+                      },
+                      [
+                        __props.header.coverUrl ? (_openBlock5(), _createElementBlock5("img", {
+                          key: 0,
+                          src: __props.header.coverUrl,
+                          alt: __props.header.title
+                        }, null, 8, _hoisted_23)) : __props.header.favorite ? (_openBlock5(), _createBlock3(_unref3(Heart), {
+                          key: 1,
+                          size: 15,
+                          fill: "currentColor"
+                        })) : (_openBlock5(), _createBlock3(_unref3(Music2), {
+                          key: 2,
+                          size: 15
+                        }))
+                      ],
+                      2
+                      /* CLASS */
+                    ),
+                    _createElementVNode4("div", _hoisted_32, [
+                      _createElementVNode4("div", {
+                        class: "ui-ctx-head-title",
+                        title: __props.header.title
+                      }, _toDisplayString3(__props.header.title), 9, _hoisted_42),
+                      __props.header.subtitle ? (_openBlock5(), _createElementBlock5("div", {
+                        key: 0,
+                        class: "ui-ctx-head-sub",
+                        title: __props.header.subtitle
+                      }, _toDisplayString3(__props.header.subtitle), 9, _hoisted_52)) : _createCommentVNode4("v-if", true)
+                    ])
+                  ])) : _createCommentVNode4("v-if", true),
+                  _createElementVNode4("div", _hoisted_6, [
+                    (_openBlock5(true), _createElementBlock5(
+                      _Fragment2,
+                      null,
+                      _renderList2(__props.items, (item) => {
+                        return _openBlock5(), _createElementBlock5(
+                          _Fragment2,
+                          {
+                            key: item.id
+                          },
+                          [
+                            item.dividerBefore ? (_openBlock5(), _createElementBlock5("div", _hoisted_7)) : _createCommentVNode4("v-if", true),
+                            _createElementVNode4("button", {
+                              type: "button",
+                              role: "menuitem",
+                              class: _normalizeClass4(["ui-ctx-item", { danger: item.danger, disabled: item.disabled }]),
+                              disabled: item.disabled,
+                              onClick: ($event) => handleSelect(item)
+                            }, [
+                              item.icon ? (_openBlock5(), _createBlock3(_resolveDynamicComponent(item.icon), {
+                                key: 0,
+                                size: 14,
+                                class: "ui-ctx-ico"
+                              })) : _createCommentVNode4("v-if", true),
+                              _createElementVNode4(
+                                "span",
+                                _hoisted_9,
+                                _toDisplayString3(item.label),
+                                1
+                                /* TEXT */
+                              )
+                            ], 10, _hoisted_8)
+                          ],
+                          64
+                          /* STABLE_FRAGMENT */
+                        );
+                      }),
+                      128
+                      /* KEYED_FRAGMENT */
+                    ))
+                  ])
+                ],
+                36
+                /* STYLE, NEED_HYDRATION */
+              )
+            ],
+            544
+            /* NEED_HYDRATION, NEED_PATCH */
+          )) : _createCommentVNode4("v-if", true)
+        ]),
+        _: 1
+        /* STABLE */
+      });
+    };
+  }
+});
+__ceru_component5.__scopeId = "data-v-292fa8417e40";
+var UiContextMenu_default = __ceru_component5;
+var _hoisted_16 = ["src", "alt"];
+var _hoisted_24 = {
   key: 1,
   class: "am-art-fallback"
 };
-var _hoisted_32 = {
+var _hoisted_33 = {
   key: 2,
   class: "am-art-badge"
 };
-var _hoisted_42 = { class: "am-art-meta" };
-var _hoisted_52 = ["title"];
-var _hoisted_6 = ["title"];
-var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
+var _hoisted_43 = ["aria-label", "title"];
+var _hoisted_53 = { class: "am-art-meta" };
+var _hoisted_62 = ["title"];
+var _hoisted_72 = ["title"];
+var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
   __name: "ArtworkCard",
   props: {
     title: { type: String, required: true },
@@ -21456,125 +22863,192 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
     badge: { type: String, required: false },
     favoriteCard: { type: Boolean, required: false },
     showImport: { type: Boolean, required: false },
-    showDelete: { type: Boolean, required: false }
+    showDelete: { type: Boolean, required: false },
+    separatePlayAction: { type: Boolean, required: false },
+    playLoading: { type: Boolean, required: false },
+    showMenuButton: { type: Boolean, required: false }
   },
-  emits: ["open", "import", "delete"],
+  emits: ["open", "play", "import", "delete", "contextmenu", "prefetch"],
   setup(__props, { emit: __emit }) {
+    const props = __props;
     const emit = __emit;
-    const imgLoaded = ref2(false);
-    const imgError = ref2(false);
+    const imgLoaded = ref3(false);
+    const imgError = ref3(false);
+    let prefetchTimer = null;
+    watch3(
+      () => props.artworkUrl,
+      () => {
+        imgLoaded.value = false;
+        imgError.value = false;
+      }
+    );
+    function onPointerEnter() {
+      if (prefetchTimer) clearTimeout(prefetchTimer);
+      prefetchTimer = setTimeout(() => {
+        prefetchTimer = null;
+        emit("prefetch");
+      }, 110);
+    }
+    function onPointerLeave() {
+      if (prefetchTimer) {
+        clearTimeout(prefetchTimer);
+        prefetchTimer = null;
+      }
+    }
+    onBeforeUnmount4(() => {
+      onPointerLeave();
+    });
+    function handlePlayClick() {
+      if (props.separatePlayAction) {
+        emit("play");
+      } else {
+        emit("open");
+      }
+    }
     return (_ctx, _cache) => {
-      return _openBlock5(), _createElementBlock5("article", {
-        class: "am-art-card",
-        onClick: _cache[6] || (_cache[6] = ($event) => emit("open"))
-      }, [
-        _createElementVNode4(
-          "div",
-          {
-            class: _normalizeClass4(["am-art-frame", { favorite: __props.favoriteCard }])
-          },
-          [
-            __props.artworkUrl && !imgError.value ? (_openBlock5(), _createElementBlock5("img", {
+      return _openBlock6(), _createElementBlock6(
+        "article",
+        {
+          class: "am-art-card",
+          onClick: _cache[6] || (_cache[6] = ($event) => emit("open")),
+          onContextmenu: _cache[7] || (_cache[7] = _withModifiers3((e) => emit("contextmenu", e), ["prevent"])),
+          onPointerenter: onPointerEnter,
+          onPointerleave: onPointerLeave
+        },
+        [
+          _createElementVNode5(
+            "div",
+            {
+              class: _normalizeClass5(["am-art-frame", { favorite: __props.favoriteCard }])
+            },
+            [
+              __props.artworkUrl && !imgError.value ? (_openBlock6(), _createElementBlock6("img", {
+                key: 0,
+                src: __props.artworkUrl,
+                alt: __props.title,
+                loading: "lazy",
+                class: _normalizeClass5(["am-art-img", { loaded: imgLoaded.value }]),
+                onLoad: _cache[0] || (_cache[0] = ($event) => imgLoaded.value = true),
+                onError: _cache[1] || (_cache[1] = ($event) => imgError.value = true)
+              }, null, 42, _hoisted_16)) : (_openBlock6(), _createElementBlock6("div", _hoisted_24, [
+                __props.favoriteCard ? (_openBlock6(), _createBlock4(_unref4(Heart), {
+                  key: 0,
+                  size: 36,
+                  fill: "currentColor"
+                })) : (_openBlock6(), _createBlock4(_unref4(Music2), {
+                  key: 1,
+                  size: 34
+                }))
+              ])),
+              __props.badge ? (_openBlock6(), _createElementBlock6(
+                "span",
+                _hoisted_33,
+                _toDisplayString4(__props.badge),
+                1
+                /* TEXT */
+              )) : _createCommentVNode5("v-if", true),
+              __props.showMenuButton || __props.showImport || __props.showDelete ? (_openBlock6(), _createElementBlock6("div", {
+                key: 3,
+                class: "am-art-top-actions",
+                onClick: _cache[5] || (_cache[5] = _withModifiers3(() => {
+                }, ["stop"]))
+              }, [
+                __props.showMenuButton ? (_openBlock6(), _createElementBlock6("button", {
+                  key: 0,
+                  type: "button",
+                  class: "am-art-mini-btn",
+                  title: "\u66F4\u591A\u64CD\u4F5C",
+                  "aria-label": "\u66F4\u591A\u64CD\u4F5C",
+                  onClick: _cache[2] || (_cache[2] = (e) => emit("contextmenu", e))
+                }, [
+                  _createVNode2(_unref4(Ellipsis), { size: 14 })
+                ])) : (_openBlock6(), _createElementBlock6(
+                  _Fragment3,
+                  { key: 1 },
+                  [
+                    __props.showImport ? (_openBlock6(), _createElementBlock6("button", {
+                      key: 0,
+                      type: "button",
+                      class: "am-art-mini-btn",
+                      title: "\u540C\u6B65/\u5BFC\u5165\u5230\u6F9C\u97F3\u672C\u5730\u6B4C\u5355",
+                      onClick: _cache[3] || (_cache[3] = ($event) => emit("import"))
+                    }, [
+                      _createVNode2(_unref4(Download), { size: 13 })
+                    ])) : _createCommentVNode5("v-if", true),
+                    __props.showDelete ? (_openBlock6(), _createElementBlock6("button", {
+                      key: 1,
+                      type: "button",
+                      class: "am-art-mini-btn danger",
+                      title: "\u5220\u9664\u6B64\u81EA\u5EFA\u6B4C\u5355",
+                      onClick: _cache[4] || (_cache[4] = ($event) => emit("delete"))
+                    }, [
+                      _createVNode2(_unref4(Trash2), { size: 13 })
+                    ])) : _createCommentVNode5("v-if", true)
+                  ],
+                  64
+                  /* STABLE_FRAGMENT */
+                ))
+              ])) : _createCommentVNode5("v-if", true),
+              _createElementVNode5("button", {
+                type: "button",
+                class: "am-art-play",
+                "aria-label": __props.separatePlayAction ? "\u64AD\u653E\u6B4C\u5355" : "\u6253\u5F00",
+                title: __props.separatePlayAction ? "\u76F4\u63A5\u64AD\u653E\u6B64\u6B4C\u5355" : "\u6253\u5F00",
+                onClick: _withModifiers3(handlePlayClick, ["stop"])
+              }, [
+                __props.playLoading ? (_openBlock6(), _createBlock4(_unref4(LoaderCircle), {
+                  key: 0,
+                  size: 15,
+                  class: "am-spin"
+                })) : (_openBlock6(), _createBlock4(_unref4(Play), {
+                  key: 1,
+                  size: 16,
+                  fill: "currentColor",
+                  style: { "margin-left": "1.5px" }
+                }))
+              ], 8, _hoisted_43)
+            ],
+            2
+            /* CLASS */
+          ),
+          _createElementVNode5("div", _hoisted_53, [
+            _createElementVNode5("div", {
+              class: "am-art-title",
+              title: __props.title
+            }, _toDisplayString4(__props.title), 9, _hoisted_62),
+            __props.subtitle ? (_openBlock6(), _createElementBlock6("div", {
               key: 0,
-              src: __props.artworkUrl,
-              alt: __props.title,
-              loading: "lazy",
-              class: _normalizeClass4(["am-art-img", { loaded: imgLoaded.value }]),
-              onLoad: _cache[0] || (_cache[0] = ($event) => imgLoaded.value = true),
-              onError: _cache[1] || (_cache[1] = ($event) => imgError.value = true)
-            }, null, 42, _hoisted_15)) : (_openBlock5(), _createElementBlock5("div", _hoisted_23, [
-              __props.favoriteCard ? (_openBlock5(), _createBlock3(_unref3(Heart), {
-                key: 0,
-                size: 36,
-                fill: "currentColor"
-              })) : (_openBlock5(), _createBlock3(_unref3(Music2), {
-                key: 1,
-                size: 34
-              }))
-            ])),
-            __props.badge ? (_openBlock5(), _createElementBlock5(
-              "span",
-              _hoisted_32,
-              _toDisplayString3(__props.badge),
-              1
-              /* TEXT */
-            )) : _createCommentVNode4("v-if", true),
-            __props.showImport || __props.showDelete ? (_openBlock5(), _createElementBlock5("div", {
-              key: 3,
-              class: "am-art-top-actions",
-              onClick: _cache[4] || (_cache[4] = _withModifiers2(() => {
-              }, ["stop"]))
-            }, [
-              __props.showImport ? (_openBlock5(), _createElementBlock5("button", {
-                key: 0,
-                type: "button",
-                class: "am-art-mini-btn",
-                title: "\u540C\u6B65/\u5BFC\u5165\u5230\u6F9C\u97F3\u672C\u5730\u6B4C\u5355",
-                onClick: _cache[2] || (_cache[2] = ($event) => emit("import"))
-              }, [
-                _createVNode2(_unref3(Download), { size: 13 })
-              ])) : _createCommentVNode4("v-if", true),
-              __props.showDelete ? (_openBlock5(), _createElementBlock5("button", {
-                key: 1,
-                type: "button",
-                class: "am-art-mini-btn danger",
-                title: "\u5220\u9664\u6B64\u81EA\u5EFA\u6B4C\u5355",
-                onClick: _cache[3] || (_cache[3] = ($event) => emit("delete"))
-              }, [
-                _createVNode2(_unref3(Trash2), { size: 13 })
-              ])) : _createCommentVNode4("v-if", true)
-            ])) : _createCommentVNode4("v-if", true),
-            _createElementVNode4("button", {
-              type: "button",
-              class: "am-art-play",
-              "aria-label": "\u6253\u5F00",
-              onClick: _cache[5] || (_cache[5] = _withModifiers2(($event) => emit("open"), ["stop"]))
-            }, [
-              _createVNode2(_unref3(Play), {
-                size: 16,
-                fill: "currentColor",
-                style: { "margin-left": "1.5px" }
-              })
-            ])
-          ],
-          2
-          /* CLASS */
-        ),
-        _createElementVNode4("div", _hoisted_42, [
-          _createElementVNode4("div", {
-            class: "am-art-title",
-            title: __props.title
-          }, _toDisplayString3(__props.title), 9, _hoisted_52),
-          __props.subtitle ? (_openBlock5(), _createElementBlock5("div", {
-            key: 0,
-            class: "am-art-sub",
-            title: __props.subtitle
-          }, _toDisplayString3(__props.subtitle), 9, _hoisted_6)) : _createCommentVNode4("v-if", true)
-        ])
-      ]);
+              class: "am-art-sub",
+              title: __props.subtitle
+            }, _toDisplayString4(__props.subtitle), 9, _hoisted_72)) : _createCommentVNode5("v-if", true)
+          ])
+        ],
+        32
+        /* NEED_HYDRATION */
+      );
     };
   }
 });
-__ceru_component5.__scopeId = "data-v-2e87ca5bc184";
-var ArtworkCard_default = __ceru_component5;
-var _hoisted_16 = {
+__ceru_component6.__scopeId = "data-v-cce54d4ea395";
+var ArtworkCard_default = __ceru_component6;
+var _hoisted_17 = {
   key: 0,
   class: "am-track-thumb"
 };
-var _hoisted_24 = ["src", "alt"];
-var _hoisted_33 = {
+var _hoisted_25 = ["src", "alt"];
+var _hoisted_34 = {
   key: 1,
   class: "am-track-thumb-fallback"
 };
-var _hoisted_43 = { class: "am-track-thumb-overlay" };
-var _hoisted_53 = {
+var _hoisted_44 = { class: "am-track-thumb-overlay" };
+var _hoisted_54 = {
   key: 1,
   class: "am-track-num"
 };
-var _hoisted_62 = { class: "num-txt" };
-var _hoisted_7 = { class: "am-track-body" };
-var _hoisted_8 = { class: "am-track-title-line" };
-var _hoisted_9 = ["title"];
+var _hoisted_63 = { class: "num-txt" };
+var _hoisted_73 = { class: "am-track-body" };
+var _hoisted_82 = { class: "am-track-title-line" };
+var _hoisted_92 = ["title"];
 var _hoisted_10 = {
   key: 0,
   class: "am-badge gold"
@@ -21583,14 +23057,14 @@ var _hoisted_11 = { class: "am-track-sub-line" };
 var _hoisted_122 = { key: 1 };
 var _hoisted_132 = { key: 1 };
 var _hoisted_142 = { class: "am-track-time" };
-var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
+var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
   __name: "TrackRow",
   props: {
     track: { type: null, required: true },
     index: { type: Number, required: false },
     showCover: { type: Boolean, required: false }
   },
-  emits: ["play", "openArtist", "openAlbum"],
+  emits: ["play", "openArtist", "openAlbum", "contextmenu"],
   setup(__props, { emit: __emit }) {
     const emit = __emit;
     function formatDuration(ms) {
@@ -21601,125 +23075,218 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       return `${mm}:${ss}`;
     }
     return (_ctx, _cache) => {
-      return _openBlock6(), _createElementBlock6("div", {
-        class: "am-track-row",
-        onClick: _cache[2] || (_cache[2] = ($event) => emit("play", __props.track))
-      }, [
-        __props.showCover !== false ? (_openBlock6(), _createElementBlock6("div", _hoisted_16, [
-          __props.track.artworkUrl ? (_openBlock6(), _createElementBlock6("img", {
-            key: 0,
-            src: __props.track.artworkUrl,
-            alt: __props.track.title,
-            loading: "lazy"
-          }, null, 8, _hoisted_24)) : (_openBlock6(), _createElementBlock6("div", _hoisted_33, [
-            _createVNode3(_unref4(Music), { size: 16 })
-          ])),
-          _createElementVNode5("div", _hoisted_43, [
-            _createVNode3(_unref4(Play), {
-              size: 14,
+      return _openBlock7(), _createElementBlock7(
+        "div",
+        {
+          class: "am-track-row",
+          onClick: _cache[3] || (_cache[3] = ($event) => emit("play", __props.track)),
+          onContextmenu: _cache[4] || (_cache[4] = _withModifiers4((e) => emit("contextmenu", e, __props.track), ["prevent"]))
+        },
+        [
+          __props.showCover !== false ? (_openBlock7(), _createElementBlock7("div", _hoisted_17, [
+            __props.track.artworkUrl ? (_openBlock7(), _createElementBlock7("img", {
+              key: 0,
+              src: __props.track.artworkUrl,
+              alt: __props.track.title,
+              loading: "lazy"
+            }, null, 8, _hoisted_25)) : (_openBlock7(), _createElementBlock7("div", _hoisted_34, [
+              _createVNode3(_unref5(Music), { size: 16 })
+            ])),
+            _createElementVNode6("div", _hoisted_44, [
+              _createVNode3(_unref5(Play), {
+                size: 14,
+                fill: "currentColor",
+                style: { "margin-left": "1px" }
+              })
+            ])
+          ])) : (_openBlock7(), _createElementBlock7("div", _hoisted_54, [
+            _createElementVNode6(
+              "span",
+              _hoisted_63,
+              _toDisplayString5((__props.index ?? 0) + 1),
+              1
+              /* TEXT */
+            ),
+            _createVNode3(_unref5(Play), {
+              size: 13,
               fill: "currentColor",
-              style: { "margin-left": "1px" }
+              class: "num-play"
             })
-          ])
-        ])) : (_openBlock6(), _createElementBlock6("div", _hoisted_53, [
-          _createElementVNode5(
+          ])),
+          _createElementVNode6("div", _hoisted_73, [
+            _createElementVNode6("div", _hoisted_82, [
+              _createElementVNode6("span", {
+                class: "am-track-name",
+                title: __props.track.title
+              }, _toDisplayString5(__props.track.title), 9, _hoisted_92),
+              __props.track.vip ? (_openBlock7(), _createElementBlock7("span", _hoisted_10, "VIP")) : _createCommentVNode6("v-if", true)
+            ]),
+            _createElementVNode6("div", _hoisted_11, [
+              __props.track.artists?.[0]?.mid ? (_openBlock7(), _createElementBlock7(
+                "span",
+                {
+                  key: 0,
+                  class: "am-link",
+                  onClick: _cache[0] || (_cache[0] = _withModifiers4(($event) => emit("openArtist", __props.track.artists[0].mid, __props.track.artists[0].name || __props.track.artist), ["stop"]))
+                },
+                _toDisplayString5(__props.track.artist),
+                1
+                /* TEXT */
+              )) : (_openBlock7(), _createElementBlock7(
+                "span",
+                _hoisted_122,
+                _toDisplayString5(__props.track.artist),
+                1
+                /* TEXT */
+              )),
+              __props.track.albumTitle ? (_openBlock7(), _createElementBlock7(
+                _Fragment4,
+                { key: 2 },
+                [
+                  _cache[5] || (_cache[5] = _createElementVNode6(
+                    "span",
+                    { class: "am-dot" },
+                    "\xB7",
+                    -1
+                    /* CACHED */
+                  )),
+                  __props.track.albumMid ? (_openBlock7(), _createElementBlock7(
+                    "span",
+                    {
+                      key: 0,
+                      class: "am-link",
+                      onClick: _cache[1] || (_cache[1] = _withModifiers4(($event) => emit("openAlbum", __props.track.albumMid, __props.track.albumTitle, __props.track.artworkUrl, __props.track.artist), ["stop"]))
+                    },
+                    _toDisplayString5(__props.track.albumTitle),
+                    1
+                    /* TEXT */
+                  )) : (_openBlock7(), _createElementBlock7(
+                    "span",
+                    _hoisted_132,
+                    _toDisplayString5(__props.track.albumTitle),
+                    1
+                    /* TEXT */
+                  ))
+                ],
+                64
+                /* STABLE_FRAGMENT */
+              )) : _createCommentVNode6("v-if", true)
+            ])
+          ]),
+          _createElementVNode6("button", {
+            type: "button",
+            class: "am-track-more",
+            title: "\u66F4\u591A\u64CD\u4F5C",
+            "aria-label": "\u66F4\u591A\u64CD\u4F5C",
+            onClick: _cache[2] || (_cache[2] = _withModifiers4((e) => emit("contextmenu", e, __props.track), ["stop"]))
+          }, [
+            _createVNode3(_unref5(Ellipsis), { size: 14.5 })
+          ]),
+          _createElementVNode6(
             "span",
-            _hoisted_62,
-            _toDisplayString4((__props.index ?? 0) + 1),
+            _hoisted_142,
+            _toDisplayString5(formatDuration(__props.track.durationMs)),
             1
             /* TEXT */
-          ),
-          _createVNode3(_unref4(Play), {
-            size: 13,
-            fill: "currentColor",
-            class: "num-play"
-          })
-        ])),
-        _createElementVNode5("div", _hoisted_7, [
-          _createElementVNode5("div", _hoisted_8, [
-            _createElementVNode5("span", {
-              class: "am-track-name",
-              title: __props.track.title
-            }, _toDisplayString4(__props.track.title), 9, _hoisted_9),
-            __props.track.vip ? (_openBlock6(), _createElementBlock6("span", _hoisted_10, "VIP")) : _createCommentVNode5("v-if", true)
-          ]),
-          _createElementVNode5("div", _hoisted_11, [
-            __props.track.artists?.[0]?.mid ? (_openBlock6(), _createElementBlock6(
-              "span",
-              {
-                key: 0,
-                class: "am-link",
-                onClick: _cache[0] || (_cache[0] = _withModifiers3(($event) => emit("openArtist", __props.track.artists[0].mid), ["stop"]))
-              },
-              _toDisplayString4(__props.track.artist),
-              1
-              /* TEXT */
-            )) : (_openBlock6(), _createElementBlock6(
-              "span",
-              _hoisted_122,
-              _toDisplayString4(__props.track.artist),
-              1
-              /* TEXT */
-            )),
-            __props.track.albumTitle ? (_openBlock6(), _createElementBlock6(
-              _Fragment2,
-              { key: 2 },
-              [
-                _cache[3] || (_cache[3] = _createElementVNode5(
-                  "span",
-                  { class: "am-dot" },
-                  "\xB7",
-                  -1
-                  /* CACHED */
-                )),
-                __props.track.albumMid ? (_openBlock6(), _createElementBlock6(
-                  "span",
-                  {
-                    key: 0,
-                    class: "am-link",
-                    onClick: _cache[1] || (_cache[1] = _withModifiers3(($event) => emit("openAlbum", __props.track.albumMid), ["stop"]))
-                  },
-                  _toDisplayString4(__props.track.albumTitle),
-                  1
-                  /* TEXT */
-                )) : (_openBlock6(), _createElementBlock6(
-                  "span",
-                  _hoisted_132,
-                  _toDisplayString4(__props.track.albumTitle),
-                  1
-                  /* TEXT */
-                ))
-              ],
-              64
-              /* STABLE_FRAGMENT */
-            )) : _createCommentVNode5("v-if", true)
-          ])
-        ]),
-        _createElementVNode5(
-          "span",
-          _hoisted_142,
-          _toDisplayString4(formatDuration(__props.track.durationMs)),
-          1
-          /* TEXT */
-        )
-      ]);
+          )
+        ],
+        32
+        /* NEED_HYDRATION */
+      );
     };
   }
 });
-__ceru_component6.__scopeId = "data-v-61cf63b1a32e";
-var TrackRow_default = __ceru_component6;
-var _hoisted_17 = ["data-theme"];
-var _hoisted_25 = { class: "am-hub-sticky" };
-var _hoisted_34 = { class: "am-hub-sticky-inner" };
-var _hoisted_44 = { class: "am-profile-chip" };
-var _hoisted_54 = ["src"];
-var _hoisted_63 = {
+__ceru_component7.__scopeId = "data-v-66830274f17e";
+var TrackRow_default = __ceru_component7;
+var _hoisted_18 = {
+  key: 0,
+  class: "am-skel-thumb am-shimmer"
+};
+var _hoisted_26 = {
+  key: 1,
+  class: "am-skel-num am-shimmer"
+};
+var _hoisted_35 = { class: "am-skel-body" };
+var __ceru_component8 = /* @__PURE__ */ _defineComponent8({
+  __name: "TrackListSkeleton",
+  props: {
+    count: { type: Number, required: false, default: 8 },
+    showCover: { type: Boolean, required: false, default: true },
+    twoCol: { type: Boolean, required: false, default: false }
+  },
+  setup(__props) {
+    return (_ctx, _cache) => {
+      return _openBlock8(), _createElementBlock8(
+        "div",
+        {
+          class: _normalizeClass6(__props.twoCol ? "am-tracks-two-col" : "am-skel-list"),
+          "aria-busy": "true"
+        },
+        [
+          (_openBlock8(true), _createElementBlock8(
+            _Fragment5,
+            null,
+            _renderList3(__props.count, (i) => {
+              return _openBlock8(), _createElementBlock8("div", {
+                key: i,
+                class: "am-skel-row"
+              }, [
+                __props.showCover ? (_openBlock8(), _createElementBlock8("div", _hoisted_18)) : (_openBlock8(), _createElementBlock8("div", _hoisted_26)),
+                _createElementVNode7("div", _hoisted_35, [
+                  _createElementVNode7(
+                    "div",
+                    {
+                      class: "am-skel-line title am-shimmer",
+                      style: _normalizeStyle4({ width: `${52 + i * 19 % 32}%` })
+                    },
+                    null,
+                    4
+                    /* STYLE */
+                  ),
+                  _createElementVNode7(
+                    "div",
+                    {
+                      class: "am-skel-line sub am-shimmer",
+                      style: _normalizeStyle4({ width: `${32 + i * 13 % 28}%` })
+                    },
+                    null,
+                    4
+                    /* STYLE */
+                  )
+                ]),
+                _cache[0] || (_cache[0] = _createElementVNode7(
+                  "div",
+                  { class: "am-skel-time am-shimmer" },
+                  null,
+                  -1
+                  /* CACHED */
+                ))
+              ]);
+            }),
+            128
+            /* KEYED_FRAGMENT */
+          ))
+        ],
+        2
+        /* CLASS */
+      );
+    };
+  }
+});
+__ceru_component8.__scopeId = "data-v-b78882ef1743";
+var TrackListSkeleton_default = __ceru_component8;
+var _hoisted_19 = ["data-theme"];
+var _hoisted_27 = { class: "am-hub-sticky" };
+var _hoisted_36 = { class: "am-hub-sticky-inner" };
+var _hoisted_45 = { class: "am-profile-chip" };
+var _hoisted_55 = ["src"];
+var _hoisted_64 = {
   key: 1,
   class: "am-profile-avatar fallback"
 };
-var _hoisted_72 = { class: "am-profile-meta" };
-var _hoisted_82 = { class: "am-profile-name-row" };
-var _hoisted_92 = { class: "am-profile-name" };
+var _hoisted_74 = { class: "am-profile-meta" };
+var _hoisted_83 = { class: "am-profile-name-row" };
+var _hoisted_93 = { class: "am-profile-name" };
 var _hoisted_102 = {
   key: 0,
   class: "am-badge gold"
@@ -21735,219 +23302,304 @@ var _hoisted_152 = {
   key: "library",
   class: "am-tab-body"
 };
-var _hoisted_162 = { class: "am-library-toolbar" };
-var _hoisted_172 = { class: "am-filter-pills" };
-var _hoisted_18 = { class: "am-library-actions" };
-var _hoisted_19 = {
-  key: 0,
-  class: "am-cover-grid"
+var _hoisted_162 = { class: "am-breadcrumb-bar" };
+var _hoisted_172 = { class: "am-editorial-hero" };
+var _hoisted_182 = ["src"];
+var _hoisted_192 = {
+  key: 2,
+  class: "am-editorial-art album fallback favorite-hero"
 };
 var _hoisted_20 = {
-  key: 1,
-  class: "am-empty-box"
+  key: 3,
+  class: "am-editorial-art album fallback"
 };
-var _hoisted_21 = { style: { "display": "flex", "gap": "10px", "margin-top": "6px" } };
-var _hoisted_222 = {
+var _hoisted_21 = { class: "am-editorial-copy" };
+var _hoisted_222 = { class: "am-editorial-eyebrow" };
+var _hoisted_232 = { class: "am-editorial-title" };
+var _hoisted_242 = { class: "am-editorial-meta" };
+var _hoisted_252 = { class: "am-editorial-actions" };
+var _hoisted_262 = {
+  key: 0,
+  class: "am-playlist-toolbar-row"
+};
+var _hoisted_272 = { class: "am-playlist-filter-box" };
+var _hoisted_28 = { class: "am-section-sub" };
+var _hoisted_29 = {
   key: 2,
   class: "am-empty-box"
 };
-var _hoisted_232 = { style: { "display": "flex", "gap": "10px", "margin-top": "6px" } };
-var _hoisted_242 = {
+var _hoisted_30 = {
+  key: 3,
+  class: "am-track-list"
+};
+var _hoisted_31 = {
+  key: 4,
+  class: "am-empty-inline",
+  style: { "margin-top": "14px" }
+};
+var _hoisted_322 = {
+  key: 5,
+  class: "am-playlist-load-more"
+};
+var _hoisted_332 = { key: "library:root" };
+var _hoisted_342 = { class: "am-library-toolbar" };
+var _hoisted_352 = { class: "am-filter-pills" };
+var _hoisted_362 = {
+  key: 0,
+  class: "am-sync-chip"
+};
+var _hoisted_37 = { class: "am-library-actions" };
+var _hoisted_38 = {
+  key: 0,
+  class: "am-cover-grid"
+};
+var _hoisted_39 = {
+  key: 1,
+  class: "am-empty-box"
+};
+var _hoisted_40 = { style: { "display": "flex", "gap": "10px", "margin-top": "6px" } };
+var _hoisted_41 = {
+  key: 2,
+  class: "am-empty-box"
+};
+var _hoisted_422 = { style: { "display": "flex", "gap": "10px", "margin-top": "6px" } };
+var _hoisted_432 = {
   key: "explore",
   class: "am-tab-body"
 };
-var _hoisted_252 = { class: "am-breadcrumb-bar" };
-var _hoisted_26 = { class: "am-editorial-hero" };
-var _hoisted_27 = ["src"];
-var _hoisted_28 = { class: "am-editorial-copy" };
-var _hoisted_29 = { class: "am-editorial-title" };
-var _hoisted_30 = { class: "am-editorial-meta" };
-var _hoisted_31 = { key: 1 };
-var _hoisted_322 = { key: 2 };
-var _hoisted_332 = { class: "am-editorial-actions" };
-var _hoisted_342 = { class: "am-album-tracklist" };
-var _hoisted_35 = { class: "am-breadcrumb-bar" };
-var _hoisted_36 = { class: "am-editorial-hero" };
-var _hoisted_37 = ["src"];
-var _hoisted_38 = { class: "am-editorial-copy" };
-var _hoisted_39 = { class: "am-editorial-title" };
-var _hoisted_40 = { class: "am-editorial-meta" };
-var _hoisted_41 = { key: 0 };
-var _hoisted_422 = { class: "am-editorial-actions" };
-var _hoisted_432 = {
+var _hoisted_442 = { class: "am-breadcrumb-bar" };
+var _hoisted_452 = { class: "am-editorial-hero" };
+var _hoisted_46 = ["src"];
+var _hoisted_47 = {
+  key: 2,
+  class: "am-editorial-art album fallback"
+};
+var _hoisted_48 = { class: "am-editorial-copy" };
+var _hoisted_49 = { class: "am-editorial-title" };
+var _hoisted_50 = { class: "am-editorial-meta" };
+var _hoisted_51 = { key: 1 };
+var _hoisted_522 = { key: 2 };
+var _hoisted_532 = { class: "am-editorial-actions" };
+var _hoisted_542 = {
+  key: 1,
+  class: "am-empty-box"
+};
+var _hoisted_552 = {
+  key: 2,
+  class: "am-album-tracklist"
+};
+var _hoisted_56 = { class: "am-breadcrumb-bar" };
+var _hoisted_57 = { class: "am-editorial-hero" };
+var _hoisted_58 = ["src"];
+var _hoisted_59 = {
+  key: 2,
+  class: "am-editorial-art artist fallback"
+};
+var _hoisted_60 = { class: "am-editorial-copy" };
+var _hoisted_61 = { class: "am-editorial-title" };
+var _hoisted_622 = { class: "am-editorial-meta" };
+var _hoisted_632 = { key: 0 };
+var _hoisted_642 = { key: 0 };
+var _hoisted_65 = { class: "am-editorial-actions" };
+var _hoisted_66 = {
+  key: 1,
+  class: "am-empty-box"
+};
+var _hoisted_67 = {
   key: 0,
   class: "am-section"
 };
-var _hoisted_442 = { class: "am-tracks-two-col" };
-var _hoisted_45 = {
+var _hoisted_68 = { class: "am-tracks-two-col" };
+var _hoisted_69 = {
   key: 1,
   class: "am-section"
 };
-var _hoisted_46 = { class: "am-cover-grid" };
-var _hoisted_47 = { class: "am-spotlight-header" };
-var _hoisted_48 = ["disabled"];
-var _hoisted_49 = {
+var _hoisted_70 = { class: "am-cover-grid" };
+var _hoisted_71 = { class: "am-spotlight-header" };
+var _hoisted_722 = ["disabled"];
+var _hoisted_732 = {
   key: 0,
   class: "am-search-results"
 };
-var _hoisted_50 = { class: "am-search-summary-bar" };
-var _hoisted_51 = { class: "am-section-sub" };
-var _hoisted_522 = {
+var _hoisted_742 = { class: "am-search-summary-bar" };
+var _hoisted_75 = { class: "am-section-sub" };
+var _hoisted_76 = {
   key: 0,
   class: "am-section",
   style: { "margin-top": "14px" }
 };
-var _hoisted_532 = { class: "am-artist-grid" };
-var _hoisted_542 = ["onClick"];
-var _hoisted_55 = ["src", "alt"];
-var _hoisted_56 = { class: "am-artist-cname" };
-var _hoisted_57 = {
+var _hoisted_77 = { class: "am-artist-grid" };
+var _hoisted_78 = ["onClick"];
+var _hoisted_79 = ["src", "alt"];
+var _hoisted_80 = { class: "am-artist-cname" };
+var _hoisted_81 = {
   key: 0,
   class: "am-artist-csub"
 };
-var _hoisted_58 = {
+var _hoisted_822 = {
   key: 1,
   class: "am-section"
 };
-var _hoisted_59 = { class: "am-cover-grid" };
-var _hoisted_60 = {
+var _hoisted_832 = { class: "am-cover-grid" };
+var _hoisted_84 = {
   key: 2,
   class: "am-empty-box"
 };
-var _hoisted_61 = {
+var _hoisted_85 = {
   key: 0,
   class: "am-nowplaying-card"
 };
-var _hoisted_622 = { class: "am-nowplaying-left" };
-var _hoisted_632 = ["src"];
-var _hoisted_64 = {
+var _hoisted_86 = { class: "am-nowplaying-left" };
+var _hoisted_87 = ["src"];
+var _hoisted_88 = {
   key: 1,
   class: "am-nowplaying-art fallback"
 };
-var _hoisted_65 = { class: "am-nowplaying-meta" };
-var _hoisted_66 = { class: "am-nowplaying-title" };
-var _hoisted_67 = { class: "am-nowplaying-sub" };
-var _hoisted_68 = { class: "am-nowplaying-actions" };
-var _hoisted_69 = { class: "am-artist-grid" };
-var _hoisted_70 = ["onClick"];
-var _hoisted_71 = ["src", "alt"];
-var _hoisted_722 = { class: "am-artist-cname" };
-var _hoisted_73 = { class: "am-artist-csub" };
-var _hoisted_74 = {
+var _hoisted_89 = { class: "am-nowplaying-meta" };
+var _hoisted_90 = { class: "am-nowplaying-title" };
+var _hoisted_91 = { class: "am-nowplaying-sub" };
+var _hoisted_922 = { class: "am-nowplaying-actions" };
+var _hoisted_932 = { class: "am-artist-grid" };
+var _hoisted_94 = ["onClick"];
+var _hoisted_95 = ["src", "alt"];
+var _hoisted_96 = { class: "am-artist-cname" };
+var _hoisted_97 = { class: "am-artist-csub" };
+var _hoisted_98 = {
   key: "report",
   class: "am-tab-body"
 };
-var _hoisted_75 = { class: "am-scrobble-strip" };
-var _hoisted_76 = { class: "am-scrobble-left" };
-var _hoisted_77 = { class: "am-scrobble-copy" };
-var _hoisted_78 = { class: "am-scrobble-title" };
-var _hoisted_79 = { class: "am-scrobble-sub" };
-var _hoisted_80 = { class: "am-scrobble-right" };
-var _hoisted_81 = {
-  key: 0,
-  class: "am-empty-card",
-  style: { "margin-top": "16px" }
+var _hoisted_99 = { class: "am-breadcrumb-bar" };
+var _hoisted_100 = { class: "am-editorial-hero" };
+var _hoisted_101 = ["src"];
+var _hoisted_1022 = {
+  key: 2,
+  class: "am-editorial-art album fallback"
 };
-var _hoisted_822 = { class: "am-empty-icon" };
-var _hoisted_83 = { class: "am-replay-bento" };
-var _hoisted_84 = { class: "am-replay-card highlight" };
-var _hoisted_85 = { class: "am-replay-card-head" };
-var _hoisted_86 = { class: "am-replay-value" };
-var _hoisted_87 = { class: "am-replay-meta" };
-var _hoisted_88 = { class: "am-replay-card" };
-var _hoisted_89 = { class: "am-replay-card-head" };
-var _hoisted_90 = { class: "am-replay-value" };
-var _hoisted_91 = { class: "am-replay-meta" };
-var _hoisted_922 = { class: "am-replay-card" };
-var _hoisted_93 = { class: "am-replay-card-head" };
-var _hoisted_94 = { class: "am-replay-value" };
-var _hoisted_95 = { class: "am-replay-meta" };
-var _hoisted_96 = {
-  key: 0,
-  class: "am-replay-chart-card"
-};
-var _hoisted_97 = { class: "am-replay-chart-head" };
-var _hoisted_98 = { class: "am-replay-chart-title" };
-var _hoisted_99 = { class: "am-replay-chart-unit" };
-var _hoisted_100 = { class: "am-replay-bars" };
-var _hoisted_101 = ["title"];
-var _hoisted_1022 = { class: "am-replay-bar-num" };
-var _hoisted_103 = { class: "am-replay-bar-track" };
-var _hoisted_104 = { class: "am-replay-bar-label" };
-var _hoisted_105 = {
+var _hoisted_103 = { class: "am-editorial-copy" };
+var _hoisted_104 = { class: "am-editorial-title" };
+var _hoisted_105 = { class: "am-editorial-meta" };
+var _hoisted_106 = { key: 0 };
+var _hoisted_107 = { class: "am-editorial-actions" };
+var _hoisted_108 = {
   key: 1,
-  class: "am-section",
-  style: { "margin-top": "20px" }
+  class: "am-empty-box"
 };
-var _hoisted_106 = { class: "am-profile-cards-grid" };
-var _hoisted_107 = ["onClick"];
-var _hoisted_108 = ["src"];
 var _hoisted_109 = {
-  key: 1,
-  class: "am-profile-archive-cover fallback"
-};
-var _hoisted_110 = { class: "am-profile-archive-info" };
-var _hoisted_111 = { class: "am-profile-archive-title" };
-var _hoisted_1122 = { class: "am-profile-archive-sub" };
-var _hoisted_113 = {
-  class: "am-section",
-  style: { "margin-top": "22px" }
-};
-var _hoisted_114 = {
-  key: 0,
-  class: "am-report-list-toolbar"
-};
-var _hoisted_115 = { class: "am-report-detail-head" };
-var _hoisted_116 = { class: "am-section-title" };
-var _hoisted_117 = {
-  key: 0,
-  class: "am-section-sub"
-};
-var _hoisted_118 = {
-  key: 1,
-  class: "am-report-list-toolbar"
-};
-var _hoisted_119 = {
   key: 2,
   class: "am-track-list",
-  style: { "margin-top": "12px" }
+  style: { "margin-top": "8px" }
 };
-var _hoisted_120 = {
+var _hoisted_110 = {
   key: 3,
   class: "am-empty-inline",
   style: { "margin-top": "14px" }
 };
-var _hoisted_121 = {
+var _hoisted_111 = { key: "report:root" };
+var _hoisted_1122 = { class: "am-scrobble-strip" };
+var _hoisted_113 = { class: "am-scrobble-left" };
+var _hoisted_114 = { class: "am-scrobble-copy" };
+var _hoisted_115 = {
+  class: "am-scrobble-title",
+  style: { "display": "flex", "align-items": "center", "gap": "8px", "flex-wrap": "wrap" }
+};
+var _hoisted_116 = {
+  key: 0,
+  class: "am-sync-chip"
+};
+var _hoisted_117 = { class: "am-scrobble-sub" };
+var _hoisted_118 = { class: "am-scrobble-right" };
+var _hoisted_119 = {
+  key: 0,
+  class: "am-empty-card",
+  style: { "margin-top": "16px" }
+};
+var _hoisted_120 = { class: "am-empty-icon" };
+var _hoisted_121 = { class: "am-replay-bento" };
+var _hoisted_1222 = { class: "am-replay-card highlight" };
+var _hoisted_1232 = { class: "am-replay-card-head" };
+var _hoisted_124 = { class: "am-replay-value" };
+var _hoisted_125 = { class: "am-replay-meta" };
+var _hoisted_126 = { class: "am-replay-card" };
+var _hoisted_127 = { class: "am-replay-card-head" };
+var _hoisted_128 = { class: "am-replay-value" };
+var _hoisted_129 = { class: "am-replay-meta" };
+var _hoisted_130 = { class: "am-replay-card" };
+var _hoisted_131 = { class: "am-replay-card-head" };
+var _hoisted_1322 = { class: "am-replay-value" };
+var _hoisted_1332 = { class: "am-replay-meta" };
+var _hoisted_134 = {
+  key: 0,
+  class: "am-replay-chart-card"
+};
+var _hoisted_135 = { class: "am-replay-chart-head" };
+var _hoisted_136 = { class: "am-replay-chart-title" };
+var _hoisted_137 = { class: "am-replay-chart-unit" };
+var _hoisted_138 = { class: "am-replay-bars" };
+var _hoisted_139 = ["title"];
+var _hoisted_140 = { class: "am-replay-bar-num" };
+var _hoisted_141 = { class: "am-replay-bar-track" };
+var _hoisted_1422 = { class: "am-replay-bar-label" };
+var _hoisted_1432 = {
+  key: 1,
+  class: "am-section",
+  style: { "margin-top": "20px" }
+};
+var _hoisted_144 = { class: "am-profile-cards-grid" };
+var _hoisted_145 = ["onClick"];
+var _hoisted_146 = ["src"];
+var _hoisted_147 = {
+  key: 1,
+  class: "am-profile-archive-cover fallback"
+};
+var _hoisted_148 = { class: "am-profile-archive-info" };
+var _hoisted_149 = { class: "am-profile-archive-title" };
+var _hoisted_150 = { class: "am-profile-archive-sub" };
+var _hoisted_151 = {
+  class: "am-section",
+  style: { "margin-top": "22px" }
+};
+var _hoisted_1522 = { class: "am-report-list-toolbar" };
+var _hoisted_153 = {
+  key: 0,
+  class: "am-track-list",
+  style: { "margin-top": "12px" }
+};
+var _hoisted_154 = {
+  key: 1,
+  class: "am-empty-inline",
+  style: { "margin-top": "14px" }
+};
+var _hoisted_155 = {
   key: "settings",
   class: "am-tab-body"
 };
-var _hoisted_1222 = { class: "am-settings-panel" };
-var _hoisted_1232 = { class: "am-setting-row" };
-var _hoisted_124 = { class: "am-setting-row" };
-var _hoisted_125 = { class: "am-setting-row" };
-var _hoisted_126 = { class: "am-setting-row" };
-var _hoisted_127 = { class: "am-setting-row" };
-var _hoisted_128 = { class: "am-setting-row last" };
-var _hoisted_129 = { class: "am-modal-option-row" };
-var _hoisted_130 = { class: "am-push-studio" };
-var _hoisted_131 = { class: "am-push-col" };
-var _hoisted_1322 = { class: "am-pick-list" };
-var _hoisted_1332 = ["onClick"];
-var _hoisted_134 = { class: "am-pick-main" };
-var _hoisted_135 = { class: "am-pick-name" };
-var _hoisted_136 = { class: "am-pick-sub" };
-var _hoisted_137 = {
+var _hoisted_156 = { class: "am-settings-panel" };
+var _hoisted_157 = { class: "am-setting-row" };
+var _hoisted_158 = { class: "am-setting-row" };
+var _hoisted_159 = { class: "am-setting-row" };
+var _hoisted_160 = { class: "am-setting-row" };
+var _hoisted_161 = { class: "am-setting-row" };
+var _hoisted_1622 = { class: "am-setting-row last" };
+var _hoisted_163 = { class: "am-modal-option-row" };
+var _hoisted_164 = { class: "am-push-studio" };
+var _hoisted_165 = { class: "am-push-col" };
+var _hoisted_166 = { class: "am-pick-list" };
+var _hoisted_167 = ["onClick"];
+var _hoisted_168 = { class: "am-pick-main" };
+var _hoisted_169 = { class: "am-pick-name" };
+var _hoisted_170 = { class: "am-pick-sub" };
+var _hoisted_171 = {
   key: 0,
   class: "am-pick-empty"
 };
-var _hoisted_138 = { class: "am-push-arrow" };
-var _hoisted_139 = { class: "am-push-col" };
-var _hoisted_140 = { class: "am-pick-list" };
-var _hoisted_141 = ["onClick"];
-var _hoisted_1422 = { class: "am-pick-main" };
-var _hoisted_1432 = { class: "am-pick-name" };
-var _hoisted_144 = { class: "am-pick-sub" };
-var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
+var _hoisted_1722 = { class: "am-push-arrow" };
+var _hoisted_173 = { class: "am-push-col" };
+var _hoisted_174 = { class: "am-pick-list" };
+var _hoisted_175 = ["onClick"];
+var _hoisted_176 = { class: "am-pick-main" };
+var _hoisted_177 = { class: "am-pick-name" };
+var _hoisted_178 = { class: "am-pick-sub" };
+var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
   __name: "MusicHubDrawer",
   setup(__props) {
     const CURATED_ARTISTS = [
@@ -21967,12 +23619,20 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
     const theme = useView().theme;
     const state = useViewState();
     const loadHubState = useAction("hub.state");
+    const pollHubAction = useAction("hub.poll");
     const refreshReportAction = useAction("hub.refreshReport");
     const loadProfileCardAction = useAction("hub.loadProfileCard");
+    const fetchProfileCardAction = useAction("hub.fetchProfileCard");
+    const fetchPlaylistTracksAction = useAction("hub.fetchPlaylistTracks");
+    const fetchArtistDetailAction = useAction(
+      "hub.fetchArtistDetail"
+    );
+    const fetchAlbumDetailAction = useAction("hub.fetchAlbumDetail");
     const openPlaylistAction = useAction("playlist.open");
+    const prefetchPlaylistAction = useAction("playlist.prefetch");
+    const playPlaylistAction = useAction("playlist.play");
+    const likeQqTrackAction = useAction("track.likeQq");
     const searchArtistsAlbums = useAction("hub.searchArtistsAlbums");
-    const exploreArtist = useAction("hub.exploreArtist");
-    const exploreAlbum = useAction("hub.exploreAlbum");
     const playTracksAction = useAction("hub.playTracks");
     const openImportDialog = useAction("playlist.import.open");
     const syncFavoritesAction = useAction("library.syncFavorites");
@@ -21980,30 +23640,92 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
     const pushPlaylistAction = useAction("hub.pushLocalToQq");
     const createQqPlaylistAction = useAction("hub.createQqPlaylist");
     const deleteQqPlaylistAction = useAction("hub.deleteQqPlaylist");
+    const startRadioAction = useAction("radio.start");
     const stopRadioAction = useAction("radio.stop");
     const updateSettingsAction = useAction("hub.updateSettings");
-    const viewportRef = ref3(null);
-    const currentTab = ref3("library");
-    const exploreTransitionName = ref3("am-nav-push");
-    const libraryFilter = ref3("all");
-    const reportTrackSegment = ref3("recent");
-    const reportRefreshing = ref3(false);
-    const searchQuery = ref3("");
-    const bioExpanded = ref3(false);
-    const busy = ref3(false);
-    const syncingLikes = ref3(false);
-    const banner = ref3(null);
-    const previousArtistMidBeforeAlbum = ref3("");
-    const showPushModal = ref3(false);
-    const showCreateModal = ref3(false);
-    const showSyncLikesModal = ref3(false);
-    const pendingDeletePlaylist = ref3(null);
-    const localFilterText = ref3("");
-    const selectedLocalId = ref3("");
-    const selectedQqTarget = ref3("__new__");
-    const newQqPlaylistName = ref3("");
-    const standaloneQqPlaylistName = ref3("");
-    const removeStaleLikes = ref3(false);
+    const viewportRef = ref4(null);
+    const currentTab = ref4("library");
+    const libraryTransitionName = ref4("am-nav-push");
+    const reportTransitionName = ref4("am-nav-push");
+    const exploreTransitionName = ref4("am-nav-push");
+    const libraryFilter = ref4("all");
+    const reportTrackSegment = ref4("recent");
+    const reportRefreshing = ref4(false);
+    const searchQuery = ref4("");
+    const playlistTrackFilter = ref4("");
+    const bioExpanded = ref4(false);
+    const busy = ref4(false);
+    const syncingLikes = ref4(false);
+    const playingPlaylistId = ref4(null);
+    const banner = ref4(null);
+    const previousArtistMidBeforeAlbum = ref4("");
+    const activeLibraryPlaylist = ref4(null);
+    const activeProfileView = ref4(null);
+    const clientArtistView = ref4(null);
+    const clientAlbumView = ref4(null);
+    const exploreClientActive = ref4(false);
+    const crossTabOrigin = ref4(null);
+    const playlistClientCache = /* @__PURE__ */ new Map();
+    const profileClientCache = /* @__PURE__ */ new Map();
+    const artistClientCache = /* @__PURE__ */ new Map();
+    const albumClientCache = /* @__PURE__ */ new Map();
+    let playlistFetchSeq = 0;
+    let profileFetchSeq = 0;
+    let exploreFetchSeq = 0;
+    let lastHandledPendingSeq = 0;
+    const scrollPositions = /* @__PURE__ */ new Map();
+    const pendingScrollTop = ref4(0);
+    const isPageVisible = ref4(true);
+    const isAppForeground = ref4(
+      typeof document === "undefined" ? true : document.visibilityState === "visible"
+    );
+    const pollInflight = ref4(false);
+    const lastPollAt = ref4(0);
+    let pollTimer = null;
+    let scrobblePollTimer = null;
+    let viewportResizeObserver = null;
+    const showPushModal = ref4(false);
+    const showCreateModal = ref4(false);
+    const showSyncLikesModal = ref4(false);
+    const pendingDeletePlaylist = ref4(null);
+    const localFilterText = ref4("");
+    const selectedLocalId = ref4("");
+    const selectedQqTarget = ref4("__new__");
+    const newQqPlaylistName = ref4("");
+    const standaloneQqPlaylistName = ref4("");
+    const removeStaleLikes = ref4(false);
+    const ctxMenu = ref4({
+      open: false,
+      x: 0,
+      y: 0,
+      header: void 0,
+      items: [],
+      handlers: {}
+    });
+    const autoSyncActive = computed(
+      () => Boolean(
+        state.value?.signedIn && isPageVisible.value && isAppForeground.value && (currentTab.value === "library" || currentTab.value === "report")
+      )
+    );
+    const displayAlbumDetail = computed(() => {
+      if (exploreClientActive.value) return clientAlbumView.value;
+      const srv = state.value?.albumDetail;
+      return srv ? { album: srv.album, tracks: srv.tracks, loading: false } : null;
+    });
+    const displayArtistDetail = computed(() => {
+      if (exploreClientActive.value) return clientArtistView.value;
+      const srv = state.value?.artistDetail;
+      return srv ? { artist: srv.artist, topTracks: srv.topTracks, albums: srv.albums, loading: false } : null;
+    });
+    const filteredLibraryPlaylistTracks = computed(() => {
+      const pl = activeLibraryPlaylist.value;
+      if (!pl) return [];
+      const q = playlistTrackFilter.value.trim().toLowerCase();
+      if (!q) return pl.tracks;
+      return pl.tracks.filter(
+        (t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q) || t.albumTitle.toLowerCase().includes(q)
+      );
+    });
     const navTabs = computed(() => [
       {
         value: "library",
@@ -22037,7 +23759,6 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
     const activeReportTracks = computed(() => {
       const rep = state.value?.listeningReport;
       if (!rep) return [];
-      if (rep.activeProfileDetail) return rep.activeProfileDetail.tracks;
       if (reportTrackSegment.value === "day" && rep.dayTracks.length) return rep.dayTracks;
       if (reportTrackSegment.value === "week" && rep.weekTracks.length) return rep.weekTracks;
       if (reportTrackSegment.value === "month") {
@@ -22122,39 +23843,70 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
       const dateLabel = formatReportDateShort(rep.reportDate);
       return dateLabel ? `\u6700\u8FD1\u62A5\u544A (${dateLabel}) ${formatDurationSeconds(rep.reportListenSeconds)}` : `\u6700\u8FD1\u62A5\u544A ${formatDurationSeconds(rep.reportListenSeconds)}`;
     });
-    async function ensureReportLoaded(force = false) {
-      if (!state.value?.signedIn || reportRefreshing.value) return;
-      if (!force && state.value?.listeningReport?.loaded) return;
-      reportRefreshing.value = true;
-      try {
-        await refreshReportAction();
-      } catch (err) {
-        banner.value = {
-          kind: "err",
-          text: err instanceof Error ? err.message : String(err)
-        };
-      } finally {
-        reportRefreshing.value = false;
-      }
+    function buildSingerCover(mid) {
+      return `https://y.gtimg.cn/music/photo_new/T001R300x300M000${mid}.jpg`;
     }
-    function handleOpenProfileCard(cardId) {
-      void runTask(() => loadProfileCardAction({ cardId }));
+    function buildAlbumCover(mid) {
+      return `https://y.gtimg.cn/music/photo_new/T002R300x300M000${mid}.jpg`;
     }
-    function handleClearProfileCard() {
-      void runTask(() => loadProfileCardAction({ clear: true }));
+    function isQqMid(value) {
+      return /^[0-9A-Za-z]{10,20}$/.test(value.trim());
+    }
+    function playlistCacheKey(pl) {
+      if (pl.isFavoriteDir) return `dir:${pl.dirId ?? 201}`;
+      return pl.id || (pl.dirId ? `dir:${pl.dirId}` : "");
+    }
+    function currentViewportScroll() {
+      return viewportRef.value?.scrollTop || 0;
     }
     const exploreStageKey = computed(() => {
-      if (state.value?.albumDetail) {
-        return `album:${state.value.albumDetail.album.mid || state.value.albumDetail.album.title}`;
+      if (displayAlbumDetail.value) {
+        return `album:${displayAlbumDetail.value.album.mid || displayAlbumDetail.value.album.title}`;
       }
-      if (state.value?.artistDetail) {
-        return `artist:${state.value.artistDetail.artist.mid || state.value.artistDetail.artist.name}`;
+      if (displayArtistDetail.value) {
+        return `artist:${displayArtistDetail.value.artist.mid || displayArtistDetail.value.artist.name}`;
       }
       if (state.value?.searchResults) {
         return `search:${state.value.searchResults.keyword}`;
       }
       return "explore:home";
     });
+    function getActiveStageScrollKey(tab = currentTab.value) {
+      if (tab === "library") {
+        return activeLibraryPlaylist.value ? `lib-playlist:${activeLibraryPlaylist.value.id}` : "library:root";
+      }
+      if (tab === "report") {
+        return activeProfileView.value ? `profile:${activeProfileView.value.cardId}` : "report:root";
+      }
+      if (tab === "explore") {
+        return exploreStageKey.value;
+      }
+      return "settings:root";
+    }
+    function saveCurrentStageScroll(key = getActiveStageScrollKey()) {
+      if (!viewportRef.value) return;
+      scrollPositions.set(key, viewportRef.value.scrollTop);
+    }
+    function applyPendingScroll() {
+      if (viewportRef.value) {
+        viewportRef.value.scrollTop = pendingScrollTop.value;
+      }
+    }
+    function confirmPendingScroll() {
+      const target = pendingScrollTop.value;
+      const apply = () => {
+        if (viewportRef.value) {
+          viewportRef.value.scrollTop = target;
+        }
+      };
+      apply();
+      void nextTick3(() => {
+        apply();
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(apply);
+        }
+      });
+    }
     const filteredQqPlaylists = computed(() => {
       const all = state.value?.qqPlaylists || [];
       if (libraryFilter.value === "owned") return all.filter((p) => p.owned);
@@ -22170,14 +23922,6 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
       if (!q) return list;
       return list.filter((item) => item.name.toLowerCase().includes(q));
     });
-    function buildSingerCover(mid) {
-      return `https://y.gtimg.cn/music/photo_new/T001R300x300M000${mid}.jpg`;
-    }
-    function resetViewportScroll() {
-      const el = viewportRef.value;
-      if (!el) return;
-      el.scrollTop = 0;
-    }
     async function runTask(fn, okText) {
       if (busy.value) return;
       busy.value = true;
@@ -22198,72 +23942,711 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
         busy.value = false;
       }
     }
-    function handleTabSelect(nextTab) {
-      if (!["library", "report", "explore", "settings"].includes(nextTab)) return;
-      const target = nextTab;
-      if (currentTab.value === target && target === "explore" && (state.value?.artistDetail || state.value?.albumDetail)) {
-        resetExploreToHome();
+    function hasOpenModal() {
+      return Boolean(
+        showPushModal.value || showCreateModal.value || showSyncLikesModal.value || pendingDeletePlaylist.value || ctxMenu.value.open
+      );
+    }
+    function getPollIntervalMs(tab = currentTab.value) {
+      if (tab === "report") return 2e4;
+      if (tab === "library") return 25e3;
+      if (tab === "explore") return 35e3;
+      return 0;
+    }
+    function clearPollTimers() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      if (scrobblePollTimer) {
+        clearTimeout(scrobblePollTimer);
+        scrobblePollTimer = null;
+      }
+    }
+    function scheduleNextPoll() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      const interval = getPollIntervalMs();
+      if (!interval || !state.value?.signedIn || !isPageVisible.value || !isAppForeground.value) {
         return;
       }
-      currentTab.value = target;
-      if (target === "report") {
-        void ensureReportLoaded(false);
+      pollTimer = setTimeout(() => {
+        void triggerSilentPoll(false).finally(() => {
+          scheduleNextPoll();
+        });
+      }, interval);
+    }
+    async function triggerSilentPoll(force = false) {
+      if (!state.value?.signedIn || !isPageVisible.value || !isAppForeground.value || pollInflight.value || busy.value || hasOpenModal() || currentTab.value === "settings") {
+        return;
+      }
+      if (!force && Date.now() - lastPollAt.value < 8e3) {
+        return;
+      }
+      pollInflight.value = true;
+      try {
+        await pollHubAction({ tab: currentTab.value });
+        lastPollAt.value = Date.now();
+      } catch {
+      } finally {
+        pollInflight.value = false;
+      }
+    }
+    async function ensureReportLoaded(force = false) {
+      if (!state.value?.signedIn || reportRefreshing.value) return;
+      if (!force && state.value?.listeningReport?.loaded) return;
+      reportRefreshing.value = true;
+      try {
+        await refreshReportAction();
+        lastPollAt.value = Date.now();
+      } catch (err) {
+        banner.value = {
+          kind: "err",
+          text: err instanceof Error ? err.message : String(err)
+        };
+      } finally {
+        reportRefreshing.value = false;
+      }
+    }
+    async function fetchAndHydrateLibraryPlaylist(pl, force = false) {
+      const seq = ++playlistFetchSeq;
+      const cacheKey = playlistCacheKey(pl);
+      const cached = !force ? playlistClientCache.get(cacheKey) : void 0;
+      if (cached && Date.now() - cached.cachedAt < 9e4) {
+        if (activeLibraryPlaylist.value && playlistCacheKey(activeLibraryPlaylist.value) === cacheKey) {
+          activeLibraryPlaylist.value = {
+            ...activeLibraryPlaylist.value,
+            title: cached.title || activeLibraryPlaylist.value.title,
+            cover: cached.cover || activeLibraryPlaylist.value.cover,
+            author: cached.author || activeLibraryPlaylist.value.author,
+            description: cached.description || activeLibraryPlaylist.value.description,
+            trackCount: Math.max(activeLibraryPlaylist.value.trackCount, cached.trackCount),
+            tracks: cached.tracks,
+            nextCursor: cached.nextCursor,
+            loading: false,
+            loadingMore: false,
+            error: void 0
+          };
+        }
+        return;
+      }
+      try {
+        const res = await fetchPlaylistTracksAction({
+          id: pl.id,
+          dirId: pl.dirId,
+          isFavoriteDir: pl.isFavoriteDir,
+          title: pl.title,
+          cover: pl.cover,
+          author: pl.author,
+          description: pl.description,
+          trackCount: pl.trackCount
+        });
+        const tracks = Array.isArray(res?.tracks) ? res.tracks : [];
+        playlistClientCache.set(cacheKey, {
+          title: res?.title || pl.title,
+          cover: res?.cover || pl.cover,
+          author: res?.author || pl.author,
+          description: res?.description || pl.description,
+          trackCount: Number(res?.trackCount || pl.trackCount || tracks.length),
+          tracks,
+          nextCursor: res?.nextCursor,
+          cachedAt: Date.now()
+        });
+        if (seq !== playlistFetchSeq || !activeLibraryPlaylist.value || playlistCacheKey(activeLibraryPlaylist.value) !== cacheKey) {
+          return;
+        }
+        activeLibraryPlaylist.value = {
+          ...activeLibraryPlaylist.value,
+          title: res?.title || activeLibraryPlaylist.value.title,
+          cover: res?.cover || activeLibraryPlaylist.value.cover,
+          author: res?.author || activeLibraryPlaylist.value.author,
+          description: res?.description || activeLibraryPlaylist.value.description,
+          trackCount: Number(res?.trackCount || 0) || activeLibraryPlaylist.value.trackCount || tracks.length,
+          tracks,
+          nextCursor: res?.nextCursor,
+          loading: false,
+          loadingMore: false,
+          error: void 0
+        };
+      } catch (err) {
+        if (seq !== playlistFetchSeq || !activeLibraryPlaylist.value || playlistCacheKey(activeLibraryPlaylist.value) !== cacheKey) {
+          return;
+        }
+        activeLibraryPlaylist.value = {
+          ...activeLibraryPlaylist.value,
+          loading: false,
+          loadingMore: false,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+    function openPlaylistOptimistic(pl, force = false) {
+      saveCurrentStageScroll("library:root");
+      libraryTransitionName.value = "am-nav-push";
+      pendingScrollTop.value = 0;
+      playlistTrackFilter.value = "";
+      bioExpanded.value = false;
+      crossTabOrigin.value = null;
+      currentTab.value = "library";
+      const cacheKey = playlistCacheKey(pl);
+      const cached = !force ? playlistClientCache.get(cacheKey) : void 0;
+      const cacheValid = Boolean(cached && Date.now() - cached.cachedAt < 9e4);
+      activeLibraryPlaylist.value = {
+        id: pl.id,
+        dirId: pl.dirId,
+        isFavoriteDir: pl.isFavoriteDir,
+        owned: pl.owned,
+        title: pl.name || cached?.title || "QQ\u97F3\u4E50\u6B4C\u5355",
+        cover: pl.artworkUrl || cached?.cover || "",
+        author: pl.author || cached?.author || state.value?.account?.nickname || "QQ\u97F3\u4E50",
+        description: pl.description || cached?.description || "",
+        trackCount: pl.trackCount || cached?.trackCount || 0,
+        tracks: cacheValid && cached ? cached.tracks : [],
+        nextCursor: cacheValid && cached ? cached.nextCursor : void 0,
+        loading: !cacheValid,
+        loadingMore: false
+      };
+      if (!cacheValid) {
+        void fetchAndHydrateLibraryPlaylist(
+          {
+            id: pl.id,
+            dirId: pl.dirId,
+            isFavoriteDir: pl.isFavoriteDir,
+            title: pl.name,
+            cover: pl.artworkUrl,
+            author: pl.author,
+            description: pl.description,
+            trackCount: pl.trackCount
+          },
+          force
+        );
+      }
+    }
+    function closeLibraryPlaylistDetail() {
+      if (!activeLibraryPlaylist.value) return;
+      playlistFetchSeq += 1;
+      libraryTransitionName.value = "am-nav-pop";
+      pendingScrollTop.value = scrollPositions.get("library:root") ?? 0;
+      activeLibraryPlaylist.value = null;
+      playlistTrackFilter.value = "";
+      bioExpanded.value = false;
+    }
+    function retryActiveLibraryPlaylist() {
+      const cur = activeLibraryPlaylist.value;
+      if (!cur) return;
+      cur.loading = true;
+      cur.error = void 0;
+      void fetchAndHydrateLibraryPlaylist(cur, true);
+    }
+    async function loadMorePlaylistTracks() {
+      const cur = activeLibraryPlaylist.value;
+      if (!cur || !cur.nextCursor || cur.loadingMore) return;
+      const cacheKey = playlistCacheKey(cur);
+      const cursor = cur.nextCursor;
+      cur.loadingMore = true;
+      try {
+        const res = await fetchPlaylistTracksAction({
+          id: cur.id,
+          dirId: cur.dirId,
+          isFavoriteDir: cur.isFavoriteDir,
+          title: cur.title,
+          cover: cur.cover,
+          author: cur.author,
+          description: cur.description,
+          trackCount: cur.trackCount,
+          cursor
+        });
+        if (!activeLibraryPlaylist.value || playlistCacheKey(activeLibraryPlaylist.value) !== cacheKey) {
+          return;
+        }
+        const existingIds = new Set(activeLibraryPlaylist.value.tracks.map((t) => t.id));
+        const appended = (Array.isArray(res?.tracks) ? res.tracks : []).filter(
+          (t) => t?.id && !existingIds.has(t.id)
+        );
+        activeLibraryPlaylist.value.tracks = [...activeLibraryPlaylist.value.tracks, ...appended];
+        activeLibraryPlaylist.value.nextCursor = res?.nextCursor;
+        const cached = playlistClientCache.get(cacheKey);
+        if (cached) {
+          playlistClientCache.set(cacheKey, {
+            ...cached,
+            tracks: activeLibraryPlaylist.value.tracks,
+            nextCursor: res?.nextCursor,
+            cachedAt: Date.now()
+          });
+        }
+      } catch (err) {
+        banner.value = {
+          kind: "err",
+          text: err instanceof Error ? err.message : String(err)
+        };
+      } finally {
+        if (activeLibraryPlaylist.value && playlistCacheKey(activeLibraryPlaylist.value) === cacheKey) {
+          activeLibraryPlaylist.value.loadingMore = false;
+        }
+      }
+    }
+    function playActivePlaylistAll() {
+      const cur = activeLibraryPlaylist.value;
+      if (!cur) return;
+      if (cur.tracks.length) {
+        playTrackFromList(cur.tracks);
+        return;
+      }
+      void handleDirectPlayPlaylist({
+        id: cur.id,
+        dirId: cur.dirId,
+        isFavoriteDir: cur.isFavoriteDir,
+        name: cur.title,
+        author: cur.author,
+        artworkUrl: cur.cover,
+        description: cur.description,
+        trackCount: cur.trackCount
+      });
+    }
+    function openActivePlaylistInHost() {
+      const cur = activeLibraryPlaylist.value;
+      if (!cur) return;
+      openQqPlaylistInHost({
+        id: cur.id,
+        dirId: cur.dirId,
+        isFavoriteDir: cur.isFavoriteDir,
+        name: cur.title,
+        author: cur.author,
+        artworkUrl: cur.cover,
+        description: cur.description,
+        trackCount: cur.trackCount,
+        owned: cur.owned
+      });
+    }
+    function openPushToPlaylist(dirId) {
+      selectedQqTarget.value = String(dirId);
+      void openPushModalDialog(dirId);
+    }
+    function handlePrefetchPlaylist(pl) {
+      void prefetchPlaylistAction({
+        id: pl.id,
+        dirId: pl.dirId,
+        isFavoriteDir: pl.isFavoriteDir
+      }).catch(() => void 0);
+    }
+    async function handleDirectPlayPlaylist(pl) {
+      if (playingPlaylistId.value) return;
+      playingPlaylistId.value = pl.id;
+      banner.value = null;
+      try {
+        const res = await playPlaylistAction({
+          id: pl.id,
+          dirId: pl.dirId,
+          isFavoriteDir: pl.isFavoriteDir
+        });
+        banner.value = {
+          kind: "ok",
+          text: res?.count ? `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.name}\u300D(${res.count} \u9996)` : `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.name}\u300D`
+        };
+      } catch (err) {
+        banner.value = {
+          kind: "err",
+          text: err instanceof Error ? err.message : String(err)
+        };
+      } finally {
+        if (playingPlaylistId.value === pl.id) {
+          playingPlaylistId.value = null;
+        }
+      }
+    }
+    async function fetchAndHydrateProfileCard(card, force = false) {
+      const seq = ++profileFetchSeq;
+      const cached = !force ? profileClientCache.get(card.id) : void 0;
+      if (cached && Date.now() - cached.cachedAt < 6e4) {
+        if (activeProfileView.value?.cardId === card.id) {
+          activeProfileView.value = {
+            ...activeProfileView.value,
+            title: cached.title || activeProfileView.value.title,
+            subtitle: cached.subtitle || activeProfileView.value.subtitle,
+            coverUrl: cached.coverUrl || activeProfileView.value.coverUrl,
+            tracks: cached.tracks,
+            loading: false,
+            error: void 0
+          };
+        }
+        return;
+      }
+      try {
+        const res = await fetchProfileCardAction({
+          cardId: card.id,
+          card
+        });
+        const tracks = Array.isArray(res?.tracks) ? res.tracks : [];
+        profileClientCache.set(card.id, {
+          title: res?.title || card.title,
+          subtitle: res?.subtitle || card.subtitle,
+          coverUrl: res?.coverUrl || card.coverUrl || "",
+          tracks,
+          cachedAt: Date.now()
+        });
+        if (seq !== profileFetchSeq || activeProfileView.value?.cardId !== card.id) {
+          return;
+        }
+        activeProfileView.value = {
+          ...activeProfileView.value,
+          title: res?.title || activeProfileView.value.title,
+          subtitle: res?.subtitle || activeProfileView.value.subtitle,
+          coverUrl: res?.coverUrl || activeProfileView.value.coverUrl,
+          tracks,
+          loading: false,
+          error: void 0
+        };
+      } catch (err) {
+        if (seq !== profileFetchSeq || activeProfileView.value?.cardId !== card.id) {
+          return;
+        }
+        activeProfileView.value = {
+          ...activeProfileView.value,
+          loading: false,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+    function openProfileCardOptimistic(card, force = false) {
+      saveCurrentStageScroll("report:root");
+      reportTransitionName.value = "am-nav-push";
+      pendingScrollTop.value = 0;
+      crossTabOrigin.value = null;
+      currentTab.value = "report";
+      const cached = !force ? profileClientCache.get(card.id) : void 0;
+      const cacheValid = Boolean(cached && Date.now() - cached.cachedAt < 6e4);
+      activeProfileView.value = {
+        cardId: card.id,
+        title: card.title || cached?.title || "\u4E13\u5C5E\u542C\u6B4C\u6863\u6848",
+        subtitle: card.subtitle || cached?.subtitle || "",
+        coverUrl: card.coverUrl || cached?.coverUrl || "",
+        tracks: cacheValid && cached ? cached.tracks : [],
+        loading: !cacheValid
+      };
+      if (!cacheValid) {
+        void fetchAndHydrateProfileCard(card, force);
+      }
+    }
+    function closeProfileCardDetail() {
+      if (!activeProfileView.value) return;
+      profileFetchSeq += 1;
+      reportTransitionName.value = "am-nav-pop";
+      pendingScrollTop.value = scrollPositions.get("report:root") ?? 0;
+      activeProfileView.value = null;
+      if (state.value?.listeningReport?.activeProfileDetail) {
+        void loadProfileCardAction({ clear: true }).catch(() => void 0);
+      }
+    }
+    function retryActiveProfileCard() {
+      const cur = activeProfileView.value;
+      if (!cur) return;
+      cur.loading = true;
+      cur.error = void 0;
+      const card = state.value?.listeningReport?.profileCards?.find((c) => c.id === cur.cardId) || {
+        id: cur.cardId,
+        cmd: 0,
+        tjReport: "",
+        title: cur.title,
+        subtitle: cur.subtitle,
+        coverUrl: cur.coverUrl,
+        trackCount: cur.tracks.length
+      };
+      void fetchAndHydrateProfileCard(card, true);
+    }
+    async function fetchAndHydrateArtist(key, force = false) {
+      const seq = ++exploreFetchSeq;
+      const cached = !force ? artistClientCache.get(key) : void 0;
+      if (cached && Date.now() - cached.cachedAt < 3e5) {
+        if (clientArtistView.value?.artist.mid === key) {
+          clientArtistView.value = {
+            artist: cached.artist,
+            topTracks: cached.topTracks,
+            albums: cached.albums,
+            loading: false
+          };
+        }
+        return;
+      }
+      try {
+        const res = await fetchArtistDetailAction({
+          singerMid: key,
+          limit: 30
+        });
+        if (!res?.artist) throw new Error("\u672A\u627E\u5230\u5BF9\u5E94\u6B4C\u624B\u8BE6\u60C5");
+        artistClientCache.set(res.artist.mid || key, {
+          artist: res.artist,
+          topTracks: res.topTracks || [],
+          albums: res.albums || [],
+          cachedAt: Date.now()
+        });
+        artistClientCache.set(key, {
+          artist: res.artist,
+          topTracks: res.topTracks || [],
+          albums: res.albums || [],
+          cachedAt: Date.now()
+        });
+        if (seq !== exploreFetchSeq || !clientArtistView.value) return;
+        clientArtistView.value = {
+          artist: res.artist,
+          topTracks: res.topTracks || [],
+          albums: res.albums || [],
+          loading: false
+        };
+      } catch (err) {
+        if (seq !== exploreFetchSeq || !clientArtistView.value) return;
+        clientArtistView.value = {
+          ...clientArtistView.value,
+          loading: false,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+    async function fetchAndHydrateAlbum(key, force = false) {
+      const seq = ++exploreFetchSeq;
+      const cached = !force ? albumClientCache.get(key) : void 0;
+      if (cached && Date.now() - cached.cachedAt < 3e5) {
+        if (clientAlbumView.value?.album.mid === key) {
+          clientAlbumView.value = {
+            album: cached.album,
+            tracks: cached.tracks,
+            loading: false
+          };
+        }
+        return;
+      }
+      try {
+        const res = await fetchAlbumDetailAction({ albumMid: key });
+        if (!res?.album) throw new Error("\u672A\u627E\u5230\u5BF9\u5E94\u4E13\u8F91\u8BE6\u60C5");
+        albumClientCache.set(res.album.mid || key, {
+          album: res.album,
+          tracks: res.tracks || [],
+          cachedAt: Date.now()
+        });
+        albumClientCache.set(key, {
+          album: res.album,
+          tracks: res.tracks || [],
+          cachedAt: Date.now()
+        });
+        if (seq !== exploreFetchSeq || !clientAlbumView.value) return;
+        clientAlbumView.value = {
+          album: res.album,
+          tracks: res.tracks || [],
+          loading: false
+        };
+      } catch (err) {
+        if (seq !== exploreFetchSeq || !clientAlbumView.value) return;
+        clientAlbumView.value = {
+          ...clientAlbumView.value,
+          loading: false,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+    function recordCrossTabOriginIfNeeded() {
+      if (currentTab.value === "library" || currentTab.value === "report") {
+        const label = currentTab.value === "library" ? activeLibraryPlaylist.value ? activeLibraryPlaylist.value.title : "\u6211\u7684\u66F2\u5E93" : activeProfileView.value ? activeProfileView.value.title : "\u542C\u6B4C\u62A5\u544A";
+        const top = currentViewportScroll();
+        saveCurrentStageScroll();
+        crossTabOrigin.value = {
+          tab: currentTab.value,
+          label,
+          scrollTop: top
+        };
+      } else {
+        saveCurrentStageScroll();
+      }
+    }
+    function openArtist(singerMidOrName, opts) {
+      const key = String(singerMidOrName || "").trim();
+      if (!key) return;
+      if (opts?.direction !== "pop") {
+        recordCrossTabOriginIfNeeded();
+        pendingScrollTop.value = 0;
+      } else {
+        pendingScrollTop.value = scrollPositions.get(`artist:${key}`) ?? 0;
+      }
+      exploreTransitionName.value = opts?.direction === "pop" ? "am-nav-pop" : "am-nav-push";
+      bioExpanded.value = false;
+      currentTab.value = "explore";
+      exploreClientActive.value = true;
+      previousArtistMidBeforeAlbum.value = "";
+      clientAlbumView.value = null;
+      const curated = CURATED_ARTISTS.find((a) => a.mid === key || a.name === key);
+      const cached = !opts?.force ? artistClientCache.get(key) : void 0;
+      const cacheValid = Boolean(cached && Date.now() - cached.cachedAt < 3e5);
+      if (cacheValid && cached) {
+        exploreFetchSeq += 1;
+        clientArtistView.value = {
+          artist: cached.artist,
+          topTracks: cached.topTracks,
+          albums: cached.albums,
+          loading: false
+        };
+        return;
+      }
+      clientArtistView.value = {
+        artist: {
+          id: 0,
+          mid: key,
+          name: opts?.name || curated?.name || (isQqMid(key) ? "\u6B63\u5728\u52A0\u8F7D\u6B4C\u624B\u4E3B\u9875\u2026" : key),
+          avatarUrl: opts?.avatarUrl || (isQqMid(key) ? buildSingerCover(key) : "")
+        },
+        topTracks: [],
+        albums: [],
+        loading: true
+      };
+      void fetchAndHydrateArtist(key, Boolean(opts?.force));
+    }
+    function openAlbum(albumMid, opts) {
+      const key = String(albumMid || "").trim();
+      if (!key) return;
+      recordCrossTabOriginIfNeeded();
+      previousArtistMidBeforeAlbum.value = opts?.fromArtistMid || displayArtistDetail.value?.artist?.mid || "";
+      exploreTransitionName.value = opts?.direction === "pop" ? "am-nav-pop" : "am-nav-push";
+      pendingScrollTop.value = 0;
+      bioExpanded.value = false;
+      currentTab.value = "explore";
+      exploreClientActive.value = true;
+      clientArtistView.value = null;
+      const cached = !opts?.force ? albumClientCache.get(key) : void 0;
+      const cacheValid = Boolean(cached && Date.now() - cached.cachedAt < 3e5);
+      if (cacheValid && cached) {
+        exploreFetchSeq += 1;
+        clientAlbumView.value = {
+          album: cached.album,
+          tracks: cached.tracks,
+          loading: false
+        };
+        return;
+      }
+      clientAlbumView.value = {
+        album: {
+          id: 0,
+          mid: key,
+          title: opts?.title || "\u6B63\u5728\u52A0\u8F7D\u4E13\u8F91\u8BE6\u60C5\u2026",
+          artistName: opts?.artistName || "",
+          artistMid: opts?.artistMid || previousArtistMidBeforeAlbum.value || void 0,
+          artworkUrl: opts?.artworkUrl || (isQqMid(key) ? buildAlbumCover(key) : ""),
+          releaseDate: opts?.releaseDate
+        },
+        tracks: [],
+        loading: true
+      };
+      void fetchAndHydrateAlbum(key, Boolean(opts?.force));
+    }
+    function backFromArtist() {
+      exploreFetchSeq += 1;
+      if (crossTabOrigin.value) {
+        const origin = crossTabOrigin.value;
+        crossTabOrigin.value = null;
+        clientArtistView.value = null;
+        clientAlbumView.value = null;
+        previousArtistMidBeforeAlbum.value = "";
+        pendingScrollTop.value = origin.scrollTop;
+        currentTab.value = origin.tab;
+        return;
+      }
+      exploreTransitionName.value = "am-nav-pop";
+      clientArtistView.value = null;
+      clientAlbumView.value = null;
+      previousArtistMidBeforeAlbum.value = "";
+      exploreClientActive.value = true;
+      const rootKey = state.value?.searchResults ? `search:${state.value.searchResults.keyword}` : "explore:home";
+      pendingScrollTop.value = scrollPositions.get(rootKey) ?? 0;
+    }
+    function backFromAlbum() {
+      const targetArtist = previousArtistMidBeforeAlbum.value || displayAlbumDetail.value?.album?.artistMid || "";
+      if (targetArtist) {
+        openArtist(targetArtist, {
+          name: displayAlbumDetail.value?.album?.artistName,
+          direction: "pop"
+        });
+      } else {
+        backFromArtist();
       }
     }
     function resetExploreToHome() {
+      exploreFetchSeq += 1;
       exploreTransitionName.value = "am-nav-pop";
       searchQuery.value = "";
       bioExpanded.value = false;
       previousArtistMidBeforeAlbum.value = "";
-      void runTask(() => loadHubState({ activeTab: "explore", resetExplore: true }));
+      crossTabOrigin.value = null;
+      clientArtistView.value = null;
+      clientAlbumView.value = null;
+      exploreClientActive.value = true;
+      scrollPositions.set("explore:home", 0);
+      pendingScrollTop.value = 0;
+      if (state.value?.searchResults || state.value?.artistDetail || state.value?.albumDetail) {
+        void loadHubState({ activeTab: "explore", resetExplore: true }).catch(() => void 0);
+      }
     }
-    watch2(
-      () => state.value?.openSeq,
-      (seq) => {
-        if (!seq) return;
-        const nextTab = state.value?.activeTab;
-        if (nextTab && ["library", "report", "explore", "settings"].includes(nextTab)) {
-          currentTab.value = nextTab;
-          resetViewportScroll();
-          if (nextTab === "report") {
-            void ensureReportLoaded(false);
-          }
+    function handleTabSelect(nextTab) {
+      if (!["library", "report", "explore", "settings"].includes(nextTab)) return;
+      const target = nextTab;
+      if (currentTab.value === target) {
+        if (target === "library" && activeLibraryPlaylist.value) {
+          closeLibraryPlaylistDetail();
+        } else if (target === "report" && activeProfileView.value) {
+          closeProfileCardDetail();
+        } else if (target === "explore" && (displayArtistDetail.value || displayAlbumDetail.value)) {
+          resetExploreToHome();
+        }
+        return;
+      }
+      saveCurrentStageScroll();
+      crossTabOrigin.value = null;
+      currentTab.value = target;
+      pendingScrollTop.value = scrollPositions.get(getActiveStageScrollKey(target)) ?? 0;
+      if (target === "report") {
+        void ensureReportLoaded(false);
+      }
+      scheduleNextPoll();
+    }
+    async function forceRefreshCurrentView() {
+      if (currentTab.value === "library" && activeLibraryPlaylist.value) {
+        await Promise.all([
+          loadHubState({ activeTab: "library", force: true }),
+          fetchAndHydrateLibraryPlaylist(activeLibraryPlaylist.value, true)
+        ]);
+        lastPollAt.value = Date.now();
+        return;
+      }
+      if (currentTab.value === "report") {
+        if (activeProfileView.value) {
+          retryActiveProfileCard();
+        }
+        await ensureReportLoaded(true);
+        return;
+      }
+      if (currentTab.value === "explore") {
+        if (displayAlbumDetail.value?.album?.mid) {
+          await fetchAndHydrateAlbum(displayAlbumDetail.value.album.mid, true);
+          return;
+        }
+        if (displayArtistDetail.value?.artist?.mid) {
+          await fetchAndHydrateArtist(displayArtistDetail.value.artist.mid, true);
+          return;
         }
       }
-    );
+      await runTask(() => loadHubState({ activeTab: currentTab.value, force: true }));
+      lastPollAt.value = Date.now();
+    }
     function handleSearchSubmit() {
       const q = searchQuery.value.trim();
       if (!q) return;
+      saveCurrentStageScroll();
       exploreTransitionName.value = "am-nav-push";
       previousArtistMidBeforeAlbum.value = "";
+      crossTabOrigin.value = null;
+      clientArtistView.value = null;
+      clientAlbumView.value = null;
+      exploreClientActive.value = false;
+      pendingScrollTop.value = 0;
       bioExpanded.value = false;
       void runTask(() => searchArtistsAlbums({ query: q }));
-    }
-    function openArtist(singerMidOrName, direction = "push") {
-      const key = singerMidOrName.trim();
-      if (!key) return;
-      exploreTransitionName.value = direction === "pop" ? "am-nav-pop" : "am-nav-push";
-      bioExpanded.value = false;
-      currentTab.value = "explore";
-      previousArtistMidBeforeAlbum.value = "";
-      void runTask(() => exploreArtist({ singerMid: key }));
-    }
-    function openAlbum(albumMid, fromArtistMid) {
-      const key = albumMid.trim();
-      if (!key) return;
-      exploreTransitionName.value = "am-nav-push";
-      bioExpanded.value = false;
-      currentTab.value = "explore";
-      previousArtistMidBeforeAlbum.value = fromArtistMid || state.value?.artistDetail?.artist?.mid || "";
-      void runTask(() => exploreAlbum({ albumMid: key }));
-    }
-    function backFromAlbum() {
-      const targetArtist = previousArtistMidBeforeAlbum.value || state.value?.albumDetail?.album?.artistMid || "";
-      if (targetArtist) {
-        openArtist(targetArtist, "pop");
-      } else {
-        resetExploreToHome();
-      }
     }
     function playTrackFromList(list, selected) {
       if (!list.length) return;
@@ -22286,7 +24669,198 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
         isFavoriteDir: pl.isFavoriteDir
       });
     }
-    async function openPushModalDialog() {
+    function closeCtxMenu() {
+      ctxMenu.value.open = false;
+    }
+    function handleCtxMenuSelect(id) {
+      const fn = ctxMenu.value.handlers[id];
+      if (fn) void fn();
+    }
+    async function copyTextSafe(text, label) {
+      try {
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          banner.value = { kind: "ok", text: `\u5DF2\u590D\u5236${label}` };
+          return;
+        }
+      } catch {
+      }
+      banner.value = { kind: "ok", text: `${label}\uFF1A${text}` };
+    }
+    function openLibraryPlaylistMenu(e, pl) {
+      const shareId = String(pl.id || "").replace(/^dir:/, "");
+      const shareUrl = pl.isFavoriteDir ? "https://y.qq.com/n/ryqq/profile/like/song" : `https://y.qq.com/n/ryqq/playlist/${encodeURIComponent(shareId)}`;
+      const canDelete = Boolean(pl.owned && !pl.isFavoriteDir && pl.dirId);
+      const canPushHere = Boolean(pl.owned && !pl.isFavoriteDir && pl.dirId);
+      const items = [
+        { id: "play", label: "\u7ACB\u5373\u64AD\u653E\u6B4C\u5355", icon: markRaw(Play) },
+        { id: "open-inner", label: "\u67E5\u770B\u6B4C\u5355\u66F2\u76EE", icon: markRaw(Music2) },
+        { id: "open-host", label: "\u5728\u6F9C\u97F3\u6B4C\u5355\u9875\u4E2D\u6253\u5F00", icon: markRaw(ExternalLink) },
+        { id: "pull", label: "\u540C\u6B65 / \u5BFC\u5165\u5230\u672C\u5730\u6B4C\u5355", icon: markRaw(ListPlus), dividerBefore: true }
+      ];
+      if (canPushHere) {
+        items.push({ id: "push-here", label: "\u63A8\u9001\u672C\u5730\u6B4C\u5355\u5230\u6B64\u6B4C\u5355", icon: markRaw(Upload) });
+      }
+      items.push(
+        { id: "copy", label: "\u590D\u5236\u6B4C\u5355\u94FE\u63A5", icon: markRaw(Copy), dividerBefore: true },
+        { id: "refresh", label: "\u5237\u65B0\u66F2\u5E93\u5217\u8868", icon: markRaw(RefreshCw) }
+      );
+      if (canDelete) {
+        items.push({
+          id: "delete",
+          label: "\u5220\u9664\u81EA\u5EFA\u6B4C\u5355",
+          icon: markRaw(Trash2),
+          danger: true,
+          dividerBefore: true
+        });
+      }
+      ctxMenu.value = {
+        open: true,
+        x: e.clientX,
+        y: e.clientY,
+        header: {
+          title: pl.name,
+          subtitle: `${pl.trackCount} \u9996 \xB7 ${pl.isFavoriteDir ? "\u7EA2\u5FC3\u6536\u85CF" : pl.owned ? "\u81EA\u5EFA\u6B4C\u5355" : pl.author || "\u6536\u85CF\u6B4C\u5355"}`,
+          coverUrl: pl.artworkUrl || void 0,
+          favorite: pl.isFavoriteDir
+        },
+        items,
+        handlers: {
+          play: () => handleDirectPlayPlaylist(pl),
+          "open-inner": () => openPlaylistOptimistic(pl),
+          "open-host": () => openQqPlaylistInHost(pl),
+          pull: () => runTask(() => pullPlaylistAction({ playlistId: pl.id, name: pl.name })),
+          "push-here": () => {
+            if (pl.dirId) openPushToPlaylist(pl.dirId);
+          },
+          copy: () => copyTextSafe(shareUrl, "\u6B4C\u5355\u94FE\u63A5"),
+          refresh: () => forceRefreshCurrentView(),
+          delete: () => {
+            pendingDeletePlaylist.value = pl;
+          }
+        }
+      };
+    }
+    function openAlbumCardMenu(e, alb) {
+      const shareUrl = `https://y.qq.com/n/ryqq/albumDetail/${encodeURIComponent(alb.mid)}`;
+      const items = [{ id: "open-album", label: "\u67E5\u770B\u4E13\u8F91\u66F2\u76EE", icon: markRaw(Disc3) }];
+      if (alb.artistMid) {
+        items.push({
+          id: "open-artist",
+          label: alb.artistName ? `\u67E5\u770B\u6B4C\u624B\u4E3B\u9875 \xB7 ${alb.artistName}` : "\u67E5\u770B\u6B4C\u624B\u4E3B\u9875",
+          icon: markRaw(UserRound)
+        });
+      }
+      items.push({ id: "copy", label: "\u590D\u5236\u4E13\u8F91\u94FE\u63A5", icon: markRaw(Copy), dividerBefore: true });
+      ctxMenu.value = {
+        open: true,
+        x: e.clientX,
+        y: e.clientY,
+        header: {
+          title: alb.title,
+          subtitle: [alb.artistName, alb.releaseDate].filter(Boolean).join(" \xB7 ") || "QQ\u97F3\u4E50\u4E13\u8F91",
+          coverUrl: alb.artworkUrl || void 0
+        },
+        items,
+        handlers: {
+          "open-album": () => openAlbum(alb.mid, {
+            title: alb.title,
+            artistName: alb.artistName,
+            artistMid: alb.artistMid,
+            artworkUrl: alb.artworkUrl,
+            releaseDate: alb.releaseDate,
+            fromArtistMid: displayArtistDetail.value?.artist?.mid
+          }),
+          "open-artist": () => {
+            if (alb.artistMid) {
+              openArtist(alb.artistMid, { name: alb.artistName, direction: "push" });
+            }
+          },
+          copy: () => copyTextSafe(shareUrl, "\u4E13\u8F91\u94FE\u63A5")
+        }
+      };
+    }
+    function openTrackMenu(e, track, list) {
+      const primaryArtist = track.artists?.[0];
+      const shareUrl = `https://y.qq.com/n/ryqq/songDetail/${encodeURIComponent(track.id)}`;
+      ctxMenu.value = {
+        open: true,
+        x: e.clientX,
+        y: e.clientY,
+        header: {
+          title: track.title,
+          subtitle: track.artist || track.albumTitle,
+          coverUrl: track.artworkUrl || void 0
+        },
+        items: [
+          { id: "play", label: "\u7ACB\u5373\u64AD\u653E", icon: markRaw(Play) },
+          { id: "radio", label: "\u4EE5\u6B64\u66F2\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38", icon: markRaw(Radio) },
+          {
+            id: "like",
+            label: "\u6536\u85CF\u5230 QQ\u97F3\u4E50\u300C\u6211\u559C\u6B22\u300D",
+            icon: markRaw(Heart),
+            disabled: !state.value?.signedIn,
+            dividerBefore: true
+          },
+          {
+            id: "artist",
+            label: primaryArtist?.name ? `\u67E5\u770B\u6B4C\u624B \xB7 ${primaryArtist.name}` : "\u67E5\u770B\u6B4C\u624B",
+            icon: markRaw(UserRound),
+            disabled: !primaryArtist?.mid,
+            dividerBefore: true
+          },
+          {
+            id: "album",
+            label: track.albumTitle ? `\u67E5\u770B\u4E13\u8F91 \xB7 ${track.albumTitle}` : "\u67E5\u770B\u4E13\u8F91",
+            icon: markRaw(Disc3),
+            disabled: !track.albumMid
+          },
+          { id: "copy", label: "\u590D\u5236\u6B4C\u66F2\u94FE\u63A5", icon: markRaw(Copy), dividerBefore: true }
+        ],
+        handlers: {
+          play: () => playTrackFromList(list, track),
+          radio: () => runTask(async () => {
+            await playTracksAction({
+              refs: list.map((t) => t.ref),
+              selectedRef: track.ref
+            });
+            await startRadioAction({ mode: "current" });
+            return { message: `\u5DF2\u56F4\u7ED5\u300C${track.title}\u300D\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38` };
+          }),
+          like: () => runTask(async () => {
+            const res = await likeQqTrackAction({
+              songMid: track.id,
+              liked: true,
+              songId: track.songId
+            });
+            playlistClientCache.delete("dir:201");
+            if (activeLibraryPlaylist.value?.isFavoriteDir) {
+              void fetchAndHydrateLibraryPlaylist(activeLibraryPlaylist.value, true);
+            }
+            return res;
+          }),
+          artist: () => {
+            if (primaryArtist?.mid) {
+              openArtist(primaryArtist.mid, { name: primaryArtist.name, direction: "push" });
+            }
+          },
+          album: () => {
+            if (track.albumMid) {
+              openAlbum(track.albumMid, {
+                title: track.albumTitle,
+                artworkUrl: track.artworkUrl,
+                artistName: track.artist
+              });
+            }
+          },
+          copy: () => copyTextSafe(shareUrl, "\u6B4C\u66F2\u94FE\u63A5")
+        }
+      };
+    }
+    async function openPushModalDialog(prefillDirId) {
+      if (typeof prefillDirId === "number" && prefillDirId > 0) {
+        selectedQqTarget.value = String(prefillDirId);
+      }
       showPushModal.value = true;
       let locals = state.value?.localPlaylists || [];
       if (!locals.length || locals.every((p) => !p.trackCount)) {
@@ -22312,6 +24886,7 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
       try {
         const res = await syncFavoritesAction({ removeStale: removeStaleLikes.value });
         showSyncLikesModal.value = false;
+        playlistClientCache.delete("dir:201");
         if (res?.message) banner.value = { kind: "ok", text: String(res.message) };
       } catch (err) {
         banner.value = { kind: "err", text: err instanceof Error ? err.message : String(err) };
@@ -22350,6 +24925,10 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
           targetTid: /^\d+$/.test(owned.id) ? Number(owned.id) : 0,
           targetName: owned.name
         });
+        playlistClientCache.delete(playlistCacheKey(owned));
+        if (activeLibraryPlaylist.value && activeLibraryPlaylist.value.dirId === owned.dirId) {
+          void fetchAndHydrateLibraryPlaylist(activeLibraryPlaylist.value, true);
+        }
         showPushModal.value = false;
         return res;
       });
@@ -22369,6 +24948,10 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
       if (!target?.dirId) return;
       await runTask(async () => {
         const res = await deleteQqPlaylistAction({ dirId: target.dirId, name: target.name });
+        playlistClientCache.delete(playlistCacheKey(target));
+        if (activeLibraryPlaylist.value?.dirId === target.dirId) {
+          closeLibraryPlaylistDetail();
+        }
         pendingDeletePlaylist.value = null;
         return res;
       }, `\u5DF2\u5220\u9664\u6B4C\u5355\u300C${target.name}\u300D`);
@@ -22376,9 +24959,159 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
     function toggleSetting(patch) {
       void runTask(() => updateSettingsAction(patch));
     }
-    onMounted3(async () => {
+    function consumePendingExploreTarget(target = state.value?.pendingExploreTarget) {
+      if (!target?.seq || target.seq <= lastHandledPendingSeq) return;
+      lastHandledPendingSeq = target.seq;
+      crossTabOrigin.value = null;
+      if (target.kind === "artist") {
+        openArtist(target.mid, {
+          name: target.name,
+          avatarUrl: target.avatarUrl,
+          direction: "push"
+        });
+      } else if (target.kind === "album") {
+        openAlbum(target.mid, {
+          title: target.title,
+          artistName: target.artistName,
+          artistMid: target.artistMid,
+          artworkUrl: target.artworkUrl,
+          releaseDate: target.releaseDate,
+          direction: "push"
+        });
+      }
+    }
+    watch4(
+      () => state.value?.pendingExploreTarget?.seq,
+      (seq) => {
+        if (seq) {
+          consumePendingExploreTarget(state.value?.pendingExploreTarget);
+        }
+      },
+      { immediate: true }
+    );
+    watch4(
+      () => state.value?.openSeq,
+      (seq) => {
+        if (!seq) return;
+        const nextTab = state.value?.activeTab;
+        if (nextTab && ["library", "report", "explore", "settings"].includes(nextTab)) {
+          saveCurrentStageScroll();
+          crossTabOrigin.value = null;
+          currentTab.value = nextTab;
+          const pending = state.value?.pendingExploreTarget;
+          if (pending?.seq && pending.seq > lastHandledPendingSeq) {
+            consumePendingExploreTarget(pending);
+            return;
+          }
+          if (nextTab === "explore" && (state.value?.artistDetail || state.value?.albumDetail)) {
+            exploreClientActive.value = false;
+          }
+          pendingScrollTop.value = scrollPositions.get(getActiveStageScrollKey(nextTab)) ?? 0;
+          void nextTick3(() => applyPendingScroll());
+          if (nextTab === "report") {
+            void ensureReportLoaded(false);
+          }
+          scheduleNextPoll();
+        }
+      }
+    );
+    watch4(
+      () => state.value?.signedIn,
+      (signedIn) => {
+        if (!signedIn) {
+          playlistClientCache.clear();
+          profileClientCache.clear();
+          activeLibraryPlaylist.value = null;
+          activeProfileView.value = null;
+          clearPollTimers();
+        } else {
+          scheduleNextPoll();
+        }
+      }
+    );
+    watch4(
+      () => state.value?.qqPlaylists,
+      (list) => {
+        const cur = activeLibraryPlaylist.value;
+        if (!cur || !Array.isArray(list)) return;
+        const matched = list.find(
+          (p) => p.id === cur.id || cur.dirId && p.dirId === cur.dirId || cur.isFavoriteDir && p.isFavoriteDir
+        );
+        if (!matched) return;
+        const prevCount = cur.trackCount;
+        cur.title = matched.name || cur.title;
+        cur.cover = matched.artworkUrl || cur.cover;
+        cur.description = matched.description || cur.description;
+        cur.trackCount = matched.trackCount ?? cur.trackCount;
+        if (prevCount && matched.trackCount !== prevCount) {
+          playlistClientCache.delete(playlistCacheKey(cur));
+          void fetchAndHydrateLibraryPlaylist(cur, true);
+        }
+      }
+    );
+    watch4(
+      () => state.value?.listeningReport?.activeProfileDetail,
+      (srvDetail) => {
+        if (!srvDetail || activeProfileView.value) return;
+        const card = state.value?.listeningReport?.profileCards?.find((c) => c.id === srvDetail.cardId);
+        activeProfileView.value = {
+          cardId: srvDetail.cardId,
+          title: srvDetail.title,
+          subtitle: srvDetail.subtitle,
+          coverUrl: card?.coverUrl || "",
+          tracks: srvDetail.tracks || [],
+          loading: false
+        };
+      }
+    );
+    watch4(
+      () => state.value?.scrobbleStatus?.lastReportedAt,
+      (nextTs, prevTs) => {
+        if (!nextTs || nextTs === prevTs) return;
+        if (!autoSyncActive.value || currentTab.value !== "report") return;
+        if (scrobblePollTimer) clearTimeout(scrobblePollTimer);
+        scrobblePollTimer = setTimeout(() => {
+          void triggerSilentPoll(true);
+        }, 1200);
+      }
+    );
+    watch4(autoSyncActive, (active) => {
+      if (active) {
+        if (Date.now() - lastPollAt.value > 8e3) {
+          void triggerSilentPoll(false);
+        }
+        scheduleNextPoll();
+      } else {
+        clearPollTimers();
+      }
+    });
+    function handleVisibilityOrFocusChange() {
+      if (typeof document !== "undefined") {
+        isAppForeground.value = document.visibilityState === "visible";
+      }
+    }
+    onMounted4(async () => {
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", handleVisibilityOrFocusChange);
+      }
+      if (typeof window !== "undefined") {
+        window.addEventListener("focus", handleVisibilityOrFocusChange);
+        window.addEventListener("blur", () => {
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+            isAppForeground.value = false;
+          }
+        });
+      }
+      if (typeof ResizeObserver !== "undefined" && viewportRef.value) {
+        viewportResizeObserver = new ResizeObserver((entries) => {
+          const rect = entries[0]?.contentRect;
+          isPageVisible.value = Boolean(rect && rect.width > 0 && rect.height > 0);
+        });
+        viewportResizeObserver.observe(viewportRef.value);
+      }
       try {
         const res = await loadHubState();
+        lastPollAt.value = Date.now();
         if (res?.activeTab && ["library", "report", "explore", "settings"].includes(res.activeTab)) {
           currentTab.value = res.activeTab;
           if (res.activeTab === "report") {
@@ -22387,77 +25120,94 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
         } else if (!res?.signedIn) {
           currentTab.value = "explore";
         }
+        consumePendingExploreTarget(res?.pendingExploreTarget || state.value?.pendingExploreTarget);
       } catch {
+      } finally {
+        scheduleNextPoll();
+      }
+    });
+    onBeforeUnmount5(() => {
+      clearPollTimers();
+      if (viewportResizeObserver) {
+        viewportResizeObserver.disconnect();
+        viewportResizeObserver = null;
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityOrFocusChange);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleVisibilityOrFocusChange);
       }
     });
     return (_ctx, _cache) => {
-      return _openBlock7(), _createElementBlock7("div", {
+      return _openBlock9(), _createElementBlock9("div", {
         ref_key: "viewportRef",
         ref: viewportRef,
         class: "am-viewport",
-        "data-theme": _unref5(theme)
+        "data-theme": _unref6(theme),
+        onScroll: closeCtxMenu
       }, [
-        _createCommentVNode6(" Frosted Glass Sticky Header "),
-        _createElementVNode6("header", _hoisted_25, [
-          _createElementVNode6("div", _hoisted_34, [
-            _createElementVNode6("div", _hoisted_44, [
-              _unref5(state).account?.avatarUrl ? (_openBlock7(), _createElementBlock7("img", {
+        _createCommentVNode8(" Frosted Glass Sticky Header "),
+        _createElementVNode8("header", _hoisted_27, [
+          _createElementVNode8("div", _hoisted_36, [
+            _createElementVNode8("div", _hoisted_45, [
+              _unref6(state).account?.avatarUrl ? (_openBlock9(), _createElementBlock9("img", {
                 key: 0,
-                src: _unref5(state).account.avatarUrl,
+                src: _unref6(state).account.avatarUrl,
                 class: "am-profile-avatar",
                 alt: ""
-              }, null, 8, _hoisted_54)) : (_openBlock7(), _createElementBlock7("div", _hoisted_63, [
-                _createVNode4(_unref5(UserRound), { size: 18 })
+              }, null, 8, _hoisted_55)) : (_openBlock9(), _createElementBlock9("div", _hoisted_64, [
+                _createVNode4(_unref6(UserRound), { size: 18 })
               ])),
-              _createElementVNode6("div", _hoisted_72, [
-                _createElementVNode6("div", _hoisted_82, [
-                  _createElementVNode6(
+              _createElementVNode8("div", _hoisted_74, [
+                _createElementVNode8("div", _hoisted_83, [
+                  _createElementVNode8(
                     "span",
-                    _hoisted_92,
-                    _toDisplayString5(_unref5(state).signedIn ? _unref5(state).account?.nickname : "QQ\u97F3\u4E50"),
+                    _hoisted_93,
+                    _toDisplayString6(_unref6(state).signedIn ? _unref6(state).account?.nickname : "QQ\u97F3\u4E50"),
                     1
                     /* TEXT */
                   ),
-                  _unref5(state).signedIn && _unref5(state).account?.vipLevel === "SVIP" ? (_openBlock7(), _createElementBlock7("span", _hoisted_102, " SVIP ")) : _unref5(state).signedIn && _unref5(state).account?.vipLevel === "VIP" ? (_openBlock7(), _createElementBlock7("span", _hoisted_112, " \u7EFF\u94BB ")) : _createCommentVNode6("v-if", true)
+                  _unref6(state).signedIn && _unref6(state).account?.vipLevel === "SVIP" ? (_openBlock9(), _createElementBlock9("span", _hoisted_102, " SVIP ")) : _unref6(state).signedIn && _unref6(state).account?.vipLevel === "VIP" ? (_openBlock9(), _createElementBlock9("span", _hoisted_112, " \u7EFF\u94BB ")) : _createCommentVNode8("v-if", true)
                 ]),
-                _createElementVNode6(
+                _createElementVNode8(
                   "span",
                   _hoisted_123,
-                  _toDisplayString5(_unref5(state).signedIn ? `\u97F3\u4E50\u53F7 ${_unref5(state).account?.uin}` : "\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u767B\u5F55\u53EF\u540C\u6B65\u6B4C\u5355\u4E0E\u4F1A\u5458\u66F2\u5E93"),
+                  _toDisplayString6(_unref6(state).signedIn ? `\u97F3\u4E50\u53F7 ${_unref6(state).account?.uin}` : "\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u767B\u5F55\u53EF\u540C\u6B65\u6B4C\u5355\u4E0E\u4F1A\u5458\u66F2\u5E93"),
                   1
                   /* TEXT */
                 )
               ])
             ]),
-            _createElementVNode6("div", _hoisted_133, [
-              _unref5(state).radio?.active ? (_openBlock7(), _createElementBlock7("button", {
+            _createElementVNode8("div", _hoisted_133, [
+              _unref6(state).radio?.active ? (_openBlock9(), _createElementBlock9("button", {
                 key: 0,
                 type: "button",
                 class: "am-live-radio-pill",
                 title: "\u70B9\u51FB\u9000\u51FA\u6F2B\u6E38\u5E76\u8FD8\u539F\u539F\u961F\u5217",
-                onClick: _cache[0] || (_cache[0] = ($event) => runTask(() => _unref5(stopRadioAction)({ restore: true })))
+                onClick: _cache[0] || (_cache[0] = ($event) => runTask(() => _unref6(stopRadioAction)({ restore: true })))
               }, [
-                _cache[51] || (_cache[51] = _createElementVNode6(
+                _cache[71] || (_cache[71] = _createElementVNode8(
                   "span",
                   { class: "am-eq" },
                   [
-                    _createElementVNode6("span"),
-                    _createElementVNode6("span"),
-                    _createElementVNode6("span"),
-                    _createElementVNode6("span")
+                    _createElementVNode8("span"),
+                    _createElementVNode8("span"),
+                    _createElementVNode8("span"),
+                    _createElementVNode8("span")
                   ],
                   -1
                   /* CACHED */
                 )),
-                _cache[52] || (_cache[52] = _createElementVNode6(
+                _cache[72] || (_cache[72] = _createElementVNode8(
                   "span",
                   null,
                   "\u6F2B\u6E38\u4E2D \xB7 \u9000\u51FA\u8FD8\u539F",
                   -1
                   /* CACHED */
                 )),
-                _createVNode4(_unref5(RotateCcw), { size: 12 })
-              ])) : _createCommentVNode6("v-if", true),
+                _createVNode4(_unref6(RotateCcw), { size: 12 })
+              ])) : _createCommentVNode8("v-if", true),
               _createVNode4(UiTabs_default, {
                 "model-value": currentTab.value,
                 options: navTabs.value,
@@ -22467,14 +25217,14 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
                 variant: "ghost",
                 size: "icon",
                 loading: busy.value,
-                title: "\u5237\u65B0\u6570\u636E",
-                onClick: _cache[1] || (_cache[1] = ($event) => runTask(() => _unref5(loadHubState)({ activeTab: currentTab.value })))
+                title: "\u5237\u65B0\u5F53\u524D\u89C6\u56FE",
+                onClick: _cache[1] || (_cache[1] = ($event) => forceRefreshCurrentView())
               }, {
-                default: _withCtx2(() => [
-                  !busy.value ? (_openBlock7(), _createBlock4(_unref5(RefreshCw), {
+                default: _withCtx3(() => [
+                  !busy.value ? (_openBlock9(), _createBlock5(_unref6(RefreshCw), {
                     key: 0,
                     size: 14.5
-                  })) : _createCommentVNode6("v-if", true)
+                  })) : _createCommentVNode8("v-if", true)
                 ]),
                 _: 1
                 /* STABLE */
@@ -22482,419 +25232,796 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
             ])
           ])
         ]),
-        _createElementVNode6("div", _hoisted_143, [
-          _createCommentVNode6(" Feedback Banner "),
-          _createVNode4(_Transition2, { name: "am-fade-slide" }, {
-            default: _withCtx2(() => [
-              banner.value ? (_openBlock7(), _createElementBlock7(
+        _createElementVNode8("div", _hoisted_143, [
+          _createCommentVNode8(" Feedback Banner "),
+          _createVNode4(_Transition3, { name: "am-fade-slide" }, {
+            default: _withCtx3(() => [
+              banner.value ? (_openBlock9(), _createElementBlock9(
                 "div",
                 {
                   key: 0,
-                  class: _normalizeClass5(["am-toast-bar", banner.value.kind])
+                  class: _normalizeClass7(["am-toast-bar", banner.value.kind])
                 },
                 [
-                  _createElementVNode6(
+                  _createElementVNode8(
                     "span",
                     null,
-                    _toDisplayString5(banner.value.text),
+                    _toDisplayString6(banner.value.text),
                     1
                     /* TEXT */
                   ),
-                  _createElementVNode6("button", {
+                  _createElementVNode8("button", {
                     type: "button",
                     class: "am-toast-close",
                     onClick: _cache[2] || (_cache[2] = ($event) => banner.value = null)
                   }, [
-                    _createVNode4(_unref5(X), { size: 14 })
+                    _createVNode4(_unref6(X), { size: 14 })
                   ])
                 ],
                 2
                 /* CLASS */
-              )) : _createCommentVNode6("v-if", true)
+              )) : _createCommentVNode8("v-if", true)
             ]),
             _: 1
             /* STABLE */
           }),
-          _createVNode4(_Transition2, {
+          _createVNode4(_Transition3, {
             name: "am-fade-slide",
             mode: "out-in",
-            onBeforeEnter: resetViewportScroll
+            onBeforeEnter: applyPendingScroll,
+            onAfterEnter: confirmPendingScroll
           }, {
-            default: _withCtx2(() => [
-              currentTab.value === "library" ? (_openBlock7(), _createElementBlock7("section", _hoisted_152, [
-                _createElementVNode6("div", _hoisted_162, [
-                  _createElementVNode6("div", _hoisted_172, [
-                    _createElementVNode6(
-                      "button",
-                      {
-                        type: "button",
-                        class: _normalizeClass5(["am-pill", { active: libraryFilter.value === "all" }]),
-                        onClick: _cache[3] || (_cache[3] = ($event) => libraryFilter.value = "all")
-                      },
-                      " \u5168\u90E8\u6B4C\u5355 ",
-                      2
-                      /* CLASS */
-                    ),
-                    _createElementVNode6(
-                      "button",
-                      {
-                        type: "button",
-                        class: _normalizeClass5(["am-pill", { active: libraryFilter.value === "owned" }]),
-                        onClick: _cache[4] || (_cache[4] = ($event) => libraryFilter.value = "owned")
-                      },
-                      " \u6211\u521B\u5EFA\u7684 ",
-                      2
-                      /* CLASS */
-                    ),
-                    _createElementVNode6(
-                      "button",
-                      {
-                        type: "button",
-                        class: _normalizeClass5(["am-pill", { active: libraryFilter.value === "collected" }]),
-                        onClick: _cache[5] || (_cache[5] = ($event) => libraryFilter.value = "collected")
-                      },
-                      " \u6211\u6536\u85CF\u7684 ",
-                      2
-                      /* CLASS */
-                    )
-                  ]),
-                  _createElementVNode6("div", _hoisted_18, [
-                    _unref5(state).signedIn ? (_openBlock7(), _createBlock4(UiButton_default, {
-                      key: 0,
-                      variant: "secondary",
-                      size: "sm",
-                      onClick: _cache[6] || (_cache[6] = ($event) => showSyncLikesModal.value = true)
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(Heart), { size: 13 }),
-                        _cache[53] || (_cache[53] = _createElementVNode6(
-                          "span",
-                          null,
-                          "\u540C\u6B65\u300C\u6211\u559C\u6B22\u300D",
-                          -1
-                          /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    })) : _createCommentVNode6("v-if", true),
-                    _unref5(state).signedIn ? (_openBlock7(), _createBlock4(UiButton_default, {
-                      key: 1,
-                      variant: "secondary",
-                      size: "sm",
-                      onClick: openPushModalDialog
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(Upload), { size: 13 }),
-                        _cache[54] || (_cache[54] = _createElementVNode6(
-                          "span",
-                          null,
-                          "\u63A8\u9001\u672C\u5730\u6B4C\u5355",
-                          -1
-                          /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    })) : _createCommentVNode6("v-if", true),
-                    _unref5(state).signedIn ? (_openBlock7(), _createBlock4(UiButton_default, {
-                      key: 2,
-                      variant: "secondary",
-                      size: "sm",
-                      onClick: _cache[7] || (_cache[7] = ($event) => showCreateModal.value = true)
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(Plus), { size: 13.5 }),
-                        _cache[55] || (_cache[55] = _createElementVNode6(
-                          "span",
-                          null,
-                          "\u65B0\u5EFA\u6B4C\u5355",
-                          -1
-                          /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    })) : _createCommentVNode6("v-if", true),
-                    _createVNode4(UiButton_default, {
-                      variant: "outline",
-                      size: "sm",
-                      onClick: _cache[8] || (_cache[8] = ($event) => _unref5(openImportDialog)())
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(Link2), { size: 13 }),
-                        _cache[56] || (_cache[56] = _createElementVNode6(
-                          "span",
-                          null,
-                          "\u94FE\u63A5\u5BFC\u5165",
-                          -1
-                          /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    })
-                  ])
-                ]),
-                _unref5(state).signedIn && filteredQqPlaylists.value.length ? (_openBlock7(), _createElementBlock7("div", _hoisted_19, [
-                  (_openBlock7(true), _createElementBlock7(
-                    _Fragment3,
-                    null,
-                    _renderList2(filteredQqPlaylists.value, (pl) => {
-                      return _openBlock7(), _createBlock4(ArtworkCard_default, {
-                        key: pl.id,
-                        title: pl.name,
-                        subtitle: `${pl.trackCount} \u9996 \xB7 ${pl.isFavoriteDir ? "\u7EA2\u5FC3\u6536\u85CF" : pl.owned ? "\u81EA\u5EFA\u6B4C\u5355" : pl.author || "\u6536\u85CF\u6B4C\u5355"}`,
-                        "artwork-url": pl.artworkUrl,
-                        "favorite-card": pl.isFavoriteDir,
-                        badge: pl.isFavoriteDir ? "\u6211\u559C\u6B22" : pl.owned ? "\u81EA\u5EFA" : void 0,
-                        "show-import": "",
-                        "show-delete": Boolean(pl.owned && !pl.isFavoriteDir && pl.dirId),
-                        onOpen: ($event) => openQqPlaylistInHost(pl),
-                        onImport: ($event) => runTask(() => _unref5(pullPlaylistAction)({ playlistId: pl.id, name: pl.name })),
-                        onDelete: ($event) => pendingDeletePlaylist.value = pl
-                      }, null, 8, ["title", "subtitle", "artwork-url", "favorite-card", "badge", "show-delete", "onOpen", "onImport", "onDelete"]);
-                    }),
-                    128
-                    /* KEYED_FRAGMENT */
-                  ))
-                ])) : _unref5(state).signedIn ? (_openBlock7(), _createElementBlock7("div", _hoisted_20, [
-                  _createVNode4(_unref5(Music2), { size: 36 }),
-                  _cache[59] || (_cache[59] = _createElementVNode6(
-                    "h3",
-                    null,
-                    "\u6682\u65E0\u5339\u914D\u7684\u6B4C\u5355",
-                    -1
-                    /* CACHED */
-                  )),
-                  _cache[60] || (_cache[60] = _createElementVNode6(
-                    "p",
-                    null,
-                    "\u4F60\u53EF\u4EE5\u65B0\u5EFA\u4E00\u4E2A QQ\u97F3\u4E50\u81EA\u5EFA\u6B4C\u5355\uFF0C\u6216\u901A\u8FC7\u6B4C\u5355\u94FE\u63A5\u4E00\u952E\u5BFC\u5165",
-                    -1
-                    /* CACHED */
-                  )),
-                  _createElementVNode6("div", _hoisted_21, [
-                    _createVNode4(UiButton_default, {
-                      variant: "primary",
-                      size: "md",
-                      pill: "",
-                      onClick: _cache[9] || (_cache[9] = ($event) => showCreateModal.value = true)
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(Plus), { size: 14 }),
-                        _cache[57] || (_cache[57] = _createElementVNode6(
-                          "span",
-                          null,
-                          "\u65B0\u5EFA\u6B4C\u5355",
-                          -1
-                          /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    }),
-                    _createVNode4(UiButton_default, {
-                      variant: "secondary",
-                      size: "md",
-                      pill: "",
-                      onClick: _cache[10] || (_cache[10] = ($event) => _unref5(openImportDialog)())
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(Link2), { size: 14 }),
-                        _cache[58] || (_cache[58] = _createElementVNode6(
-                          "span",
-                          null,
-                          "\u7C98\u8D34\u94FE\u63A5\u5BFC\u5165",
-                          -1
-                          /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    })
-                  ])
-                ])) : (_openBlock7(), _createElementBlock7("div", _hoisted_222, [
-                  _createVNode4(_unref5(Heart), { size: 36 }),
-                  _cache[63] || (_cache[63] = _createElementVNode6(
-                    "h3",
-                    null,
-                    "\u8FDE\u63A5\u4F60\u7684 QQ\u97F3\u4E50\u4E2A\u4EBA\u66F2\u5E93",
-                    -1
-                    /* CACHED */
-                  )),
-                  _cache[64] || (_cache[64] = _createElementVNode6(
-                    "p",
-                    null,
-                    " \u70B9\u51FB\u6F9C\u97F3\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u6DFB\u52A0\u300CQQ\u97F3\u4E50\u8D26\u53F7\u300D\uFF08\u652F\u6301\u624B\u673A QQ\u3001\u5FAE\u4FE1\u626B\u7801\u53CA Cookie\uFF09\uFF0C\u5373\u53EF\u5728\u6B64\u6D4F\u89C8\u5E76\u53CC\u5411\u540C\u6B65\u4F60\u7684\u300C\u6211\u559C\u6B22\u300D\u4E0E\u5168\u90E8\u6B4C\u5355\u3002 ",
-                    -1
-                    /* CACHED */
-                  )),
-                  _createElementVNode6("div", _hoisted_232, [
-                    _createVNode4(UiButton_default, {
-                      variant: "primary",
-                      size: "md",
-                      pill: "",
-                      onClick: _cache[11] || (_cache[11] = ($event) => _unref5(openImportDialog)())
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(Link2), { size: 14 }),
-                        _cache[61] || (_cache[61] = _createElementVNode6(
-                          "span",
-                          null,
-                          "\u514D\u767B\u5F55\u5BFC\u5165\u516C\u5F00\u6B4C\u5355\u94FE\u63A5",
-                          -1
-                          /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    }),
-                    _createVNode4(UiButton_default, {
-                      variant: "secondary",
-                      size: "md",
-                      pill: "",
-                      onClick: _cache[12] || (_cache[12] = ($event) => currentTab.value = "explore")
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(MicVocal), { size: 14 }),
-                        _cache[62] || (_cache[62] = _createElementVNode6(
-                          "span",
-                          null,
-                          "\u6D4F\u89C8\u70ED\u95E8\u6B4C\u624B\u4E0E\u4E13\u8F91",
-                          -1
-                          /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    })
-                  ])
-                ]))
-              ])) : currentTab.value === "explore" ? (_openBlock7(), _createElementBlock7("section", _hoisted_242, [
-                _createVNode4(_Transition2, {
-                  name: exploreTransitionName.value,
+            default: _withCtx3(() => [
+              currentTab.value === "library" ? (_openBlock9(), _createElementBlock9("section", _hoisted_152, [
+                _createVNode4(_Transition3, {
+                  name: libraryTransitionName.value,
                   mode: "out-in",
-                  onBeforeEnter: resetViewportScroll
+                  onBeforeEnter: applyPendingScroll,
+                  onAfterEnter: confirmPendingScroll
                 }, {
-                  default: _withCtx2(() => [
-                    _unref5(state).albumDetail ? (_openBlock7(), _createElementBlock7("div", {
-                      key: exploreStageKey.value,
+                  default: _withCtx3(() => [
+                    activeLibraryPlaylist.value ? (_openBlock9(), _createElementBlock9("div", {
+                      key: `lib-playlist:${activeLibraryPlaylist.value.id}`,
                       class: "am-detail-page"
                     }, [
-                      _createElementVNode6("nav", _hoisted_252, [
-                        _createElementVNode6("button", {
+                      _createElementVNode8("nav", _hoisted_162, [
+                        _createElementVNode8("button", {
                           type: "button",
                           class: "am-back-pill",
-                          onClick: backFromAlbum
+                          onClick: closeLibraryPlaylistDetail
                         }, [
-                          _createVNode4(_unref5(ArrowLeft), { size: 14.5 }),
-                          _createElementVNode6(
+                          _createVNode4(_unref6(ArrowLeft), { size: 14.5 }),
+                          _cache[73] || (_cache[73] = _createElementVNode8(
                             "span",
                             null,
-                            _toDisplayString5(previousArtistMidBeforeAlbum.value || _unref5(state).albumDetail.album.artistMid ? _unref5(state).albumDetail.album.artistName || "\u6B4C\u624B\u4E3B\u9875" : "\u6B4C\u624B\u4E0E\u4E13\u8F91"),
-                            1
-                            /* TEXT */
-                          )
-                        ]),
-                        previousArtistMidBeforeAlbum.value || _unref5(state).albumDetail.album.artistMid ? (_openBlock7(), _createElementBlock7("button", {
-                          key: 0,
-                          type: "button",
-                          class: "am-crumb-root",
-                          onClick: resetExploreToHome
-                        }, " \u6B4C\u624B\u4E0E\u4E13\u8F91 ")) : _createCommentVNode6("v-if", true)
+                            "\u6211\u7684\u66F2\u5E93",
+                            -1
+                            /* CACHED */
+                          ))
+                        ])
                       ]),
-                      _createElementVNode6("div", _hoisted_26, [
-                        _unref5(state).albumDetail.album.artworkUrl ? (_openBlock7(), _createElementBlock7(
+                      _createElementVNode8("div", _hoisted_172, [
+                        activeLibraryPlaylist.value.cover ? (_openBlock9(), _createElementBlock9(
                           "div",
                           {
                             key: 0,
                             class: "am-editorial-glow",
-                            style: _normalizeStyle3({ backgroundImage: `url(${_unref5(state).albumDetail.album.artworkUrl})` })
+                            style: _normalizeStyle5({ backgroundImage: `url(${activeLibraryPlaylist.value.cover})` })
                           },
                           null,
                           4
                           /* STYLE */
-                        )) : _createCommentVNode6("v-if", true),
-                        _unref5(state).albumDetail.album.artworkUrl ? (_openBlock7(), _createElementBlock7("img", {
+                        )) : _createCommentVNode8("v-if", true),
+                        activeLibraryPlaylist.value.cover ? (_openBlock9(), _createElementBlock9("img", {
                           key: 1,
-                          src: _unref5(state).albumDetail.album.artworkUrl,
+                          src: activeLibraryPlaylist.value.cover,
                           class: "am-editorial-art album",
                           alt: ""
-                        }, null, 8, _hoisted_27)) : _createCommentVNode6("v-if", true),
-                        _createElementVNode6("div", _hoisted_28, [
-                          _cache[66] || (_cache[66] = _createElementVNode6(
+                        }, null, 8, _hoisted_182)) : activeLibraryPlaylist.value.isFavoriteDir ? (_openBlock9(), _createElementBlock9("div", _hoisted_192, [
+                          _createVNode4(_unref6(Heart), {
+                            size: 40,
+                            fill: "currentColor"
+                          })
+                        ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_20, [
+                          _createVNode4(_unref6(Music2), { size: 36 })
+                        ])),
+                        _createElementVNode8("div", _hoisted_21, [
+                          _createElementVNode8(
+                            "span",
+                            _hoisted_222,
+                            _toDisplayString6(activeLibraryPlaylist.value.isFavoriteDir ? "FAVORITES \xB7 \u7EA2\u5FC3\u66F2\u5E93" : activeLibraryPlaylist.value.owned ? "PLAYLIST \xB7 \u81EA\u5EFA\u6B4C\u5355" : "COLLECTION \xB7 \u6536\u85CF\u6B4C\u5355"),
+                            1
+                            /* TEXT */
+                          ),
+                          _createElementVNode8(
+                            "h1",
+                            _hoisted_232,
+                            _toDisplayString6(activeLibraryPlaylist.value.title),
+                            1
+                            /* TEXT */
+                          ),
+                          _createElementVNode8("div", _hoisted_242, [
+                            _createElementVNode8(
+                              "span",
+                              null,
+                              _toDisplayString6(activeLibraryPlaylist.value.author || _unref6(state).account?.nickname || "QQ\u97F3\u4E50"),
+                              1
+                              /* TEXT */
+                            ),
+                            _createElementVNode8(
+                              "span",
+                              null,
+                              " \xB7 " + _toDisplayString6(activeLibraryPlaylist.value.loading && !activeLibraryPlaylist.value.tracks.length && !activeLibraryPlaylist.value.trackCount ? "\u6B63\u5728\u8BFB\u53D6\u66F2\u76EE\u2026" : `${activeLibraryPlaylist.value.trackCount || activeLibraryPlaylist.value.tracks.length} \u9996\u6B4C\u66F2`),
+                              1
+                              /* TEXT */
+                            )
+                          ]),
+                          activeLibraryPlaylist.value.description ? (_openBlock9(), _createElementBlock9(
+                            "p",
+                            {
+                              key: 0,
+                              class: _normalizeClass7(["am-editorial-bio", { expanded: bioExpanded.value }]),
+                              title: "\u70B9\u51FB\u5C55\u5F00\u6216\u6536\u8D77\u7B80\u4ECB",
+                              onClick: _cache[3] || (_cache[3] = ($event) => bioExpanded.value = !bioExpanded.value)
+                            },
+                            _toDisplayString6(activeLibraryPlaylist.value.description),
+                            3
+                            /* TEXT, CLASS */
+                          )) : _createCommentVNode8("v-if", true),
+                          _createElementVNode8("div", _hoisted_252, [
+                            _createVNode4(UiButton_default, {
+                              variant: "primary",
+                              size: "md",
+                              pill: "",
+                              loading: playingPlaylistId.value === activeLibraryPlaylist.value.id,
+                              disabled: activeLibraryPlaylist.value.loading && !activeLibraryPlaylist.value.tracks.length,
+                              onClick: playActivePlaylistAll
+                            }, {
+                              default: _withCtx3(() => [
+                                _createVNode4(_unref6(Play), {
+                                  size: 14,
+                                  fill: "currentColor"
+                                }),
+                                _cache[74] || (_cache[74] = _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u64AD\u653E\u5168\u90E8",
+                                  -1
+                                  /* CACHED */
+                                ))
+                              ]),
+                              _: 1
+                              /* STABLE */
+                            }, 8, ["loading", "disabled"]),
+                            _createVNode4(UiButton_default, {
+                              variant: "secondary",
+                              size: "md",
+                              pill: "",
+                              loading: busy.value,
+                              onClick: _cache[4] || (_cache[4] = ($event) => runTask(
+                                () => _unref6(pullPlaylistAction)({
+                                  playlistId: activeLibraryPlaylist.value.id,
+                                  name: activeLibraryPlaylist.value.title
+                                })
+                              ))
+                            }, {
+                              default: _withCtx3(() => [
+                                _createVNode4(_unref6(ListPlus), { size: 14 }),
+                                _cache[75] || (_cache[75] = _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u540C\u6B65\u5230\u672C\u5730",
+                                  -1
+                                  /* CACHED */
+                                ))
+                              ]),
+                              _: 1
+                              /* STABLE */
+                            }, 8, ["loading"]),
+                            activeLibraryPlaylist.value.owned && activeLibraryPlaylist.value.dirId && !activeLibraryPlaylist.value.isFavoriteDir ? (_openBlock9(), _createBlock5(UiButton_default, {
+                              key: 0,
+                              variant: "secondary",
+                              size: "md",
+                              pill: "",
+                              onClick: _cache[5] || (_cache[5] = ($event) => openPushToPlaylist(activeLibraryPlaylist.value.dirId))
+                            }, {
+                              default: _withCtx3(() => [
+                                _createVNode4(_unref6(Upload), { size: 14 }),
+                                _cache[76] || (_cache[76] = _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u63A8\u9001\u672C\u5730\u5230\u6B64",
+                                  -1
+                                  /* CACHED */
+                                ))
+                              ]),
+                              _: 1
+                              /* STABLE */
+                            })) : _createCommentVNode8("v-if", true),
+                            _createVNode4(UiButton_default, {
+                              variant: "outline",
+                              size: "md",
+                              pill: "",
+                              onClick: openActivePlaylistInHost
+                            }, {
+                              default: _withCtx3(() => [
+                                _createVNode4(_unref6(ExternalLink), { size: 13.5 }),
+                                _cache[77] || (_cache[77] = _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u5728\u6F9C\u97F3\u6B4C\u5355\u9875\u4E2D\u6253\u5F00",
+                                  -1
+                                  /* CACHED */
+                                ))
+                              ]),
+                              _: 1
+                              /* STABLE */
+                            })
+                          ])
+                        ])
+                      ]),
+                      activeLibraryPlaylist.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_262, [
+                        _createElementVNode8("div", _hoisted_272, [
+                          _createVNode4(_unref6(Search), {
+                            size: 13.5,
+                            class: "am-playlist-filter-icon"
+                          }),
+                          _withDirectives(_createElementVNode8(
+                            "input",
+                            {
+                              "onUpdate:modelValue": _cache[6] || (_cache[6] = ($event) => playlistTrackFilter.value = $event),
+                              type: "text",
+                              class: "am-playlist-filter-input",
+                              placeholder: "\u5728\u5F53\u524D\u6B4C\u5355\u7B5B\u9009\u6B4C\u66F2\u3001\u6B4C\u624B\u6216\u4E13\u8F91\u2026"
+                            },
+                            null,
+                            512
+                            /* NEED_PATCH */
+                          ), [
+                            [_vModelText, playlistTrackFilter.value]
+                          ]),
+                          playlistTrackFilter.value ? (_openBlock9(), _createElementBlock9("button", {
+                            key: 0,
+                            type: "button",
+                            class: "am-playlist-filter-clear",
+                            title: "\u6E05\u9664\u7B5B\u9009",
+                            onClick: _cache[7] || (_cache[7] = ($event) => playlistTrackFilter.value = "")
+                          }, [
+                            _createVNode4(_unref6(X), { size: 11.5 })
+                          ])) : _createCommentVNode8("v-if", true)
+                        ]),
+                        _createElementVNode8("span", _hoisted_28, [
+                          _createTextVNode(
+                            " \u5DF2\u52A0\u8F7D " + _toDisplayString6(filteredLibraryPlaylistTracks.value.length) + " ",
+                            1
+                            /* TEXT */
+                          ),
+                          playlistTrackFilter.value.trim() ? (_openBlock9(), _createElementBlock9(
+                            _Fragment6,
+                            { key: 0 },
+                            [
+                              _createTextVNode(
+                                " / " + _toDisplayString6(activeLibraryPlaylist.value.tracks.length),
+                                1
+                                /* TEXT */
+                              )
+                            ],
+                            64
+                            /* STABLE_FRAGMENT */
+                          )) : _createCommentVNode8("v-if", true),
+                          _cache[78] || (_cache[78] = _createTextVNode(
+                            " \u9996 ",
+                            -1
+                            /* CACHED */
+                          ))
+                        ])
+                      ])) : _createCommentVNode8("v-if", true),
+                      activeLibraryPlaylist.value.loading && !activeLibraryPlaylist.value.tracks.length ? (_openBlock9(), _createBlock5(TrackListSkeleton_default, {
+                        key: 1,
+                        count: 8
+                      })) : activeLibraryPlaylist.value.error && !activeLibraryPlaylist.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_29, [
+                        _createVNode4(_unref6(Music2), { size: 32 }),
+                        _cache[80] || (_cache[80] = _createElementVNode8(
+                          "h3",
+                          null,
+                          "\u8BFB\u53D6\u6B4C\u5355\u66F2\u76EE\u5931\u8D25",
+                          -1
+                          /* CACHED */
+                        )),
+                        _createElementVNode8(
+                          "p",
+                          null,
+                          _toDisplayString6(activeLibraryPlaylist.value.error),
+                          1
+                          /* TEXT */
+                        ),
+                        _createVNode4(UiButton_default, {
+                          variant: "secondary",
+                          size: "sm",
+                          pill: "",
+                          onClick: retryActiveLibraryPlaylist
+                        }, {
+                          default: _withCtx3(() => [
+                            _createVNode4(_unref6(RefreshCw), { size: 13 }),
+                            _cache[79] || (_cache[79] = _createElementVNode8(
+                              "span",
+                              null,
+                              "\u91CD\u8BD5\u52A0\u8F7D",
+                              -1
+                              /* CACHED */
+                            ))
+                          ]),
+                          _: 1
+                          /* STABLE */
+                        })
+                      ])) : filteredLibraryPlaylistTracks.value.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_30, [
+                        (_openBlock9(true), _createElementBlock9(
+                          _Fragment6,
+                          null,
+                          _renderList4(filteredLibraryPlaylistTracks.value, (track, idx) => {
+                            return _openBlock9(), _createBlock5(TrackRow_default, {
+                              key: track.id,
+                              track,
+                              index: idx,
+                              onPlay: _cache[8] || (_cache[8] = (t) => playTrackFromList(filteredLibraryPlaylistTracks.value, t)),
+                              onOpenArtist: _cache[9] || (_cache[9] = (mid, name) => openArtist(mid, { name, direction: "push" })),
+                              onOpenAlbum: _cache[10] || (_cache[10] = (mid, title, artworkUrl, artist) => openAlbum(mid, { title, artworkUrl, artistName: artist })),
+                              onContextmenu: _cache[11] || (_cache[11] = (e, t) => openTrackMenu(e, t, filteredLibraryPlaylistTracks.value))
+                            }, null, 8, ["track", "index"]);
+                          }),
+                          128
+                          /* KEYED_FRAGMENT */
+                        ))
+                      ])) : (_openBlock9(), _createElementBlock9(
+                        "div",
+                        _hoisted_31,
+                        _toDisplayString6(playlistTrackFilter.value.trim() ? "\u5F53\u524D\u7B5B\u9009\u6761\u4EF6\u4E0B\u6CA1\u6709\u5339\u914D\u7684\u6B4C\u66F2" : "\u8BE5\u6B4C\u5355\u6682\u65F6\u8FD8\u6CA1\u6709\u66F2\u76EE"),
+                        1
+                        /* TEXT */
+                      )),
+                      activeLibraryPlaylist.value.nextCursor && !playlistTrackFilter.value.trim() ? (_openBlock9(), _createElementBlock9("div", _hoisted_322, [
+                        _createVNode4(UiButton_default, {
+                          variant: "secondary",
+                          size: "sm",
+                          pill: "",
+                          loading: activeLibraryPlaylist.value.loadingMore,
+                          onClick: loadMorePlaylistTracks
+                        }, {
+                          default: _withCtx3(() => [..._cache[81] || (_cache[81] = [
+                            _createElementVNode8(
+                              "span",
+                              null,
+                              "\u52A0\u8F7D\u66F4\u591A\u66F2\u76EE",
+                              -1
+                              /* CACHED */
+                            )
+                          ])]),
+                          _: 1
+                          /* STABLE */
+                        }, 8, ["loading"])
+                      ])) : _createCommentVNode8("v-if", true)
+                    ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_332, [
+                      _createElementVNode8("div", _hoisted_342, [
+                        _createElementVNode8("div", _hoisted_352, [
+                          _createElementVNode8(
+                            "button",
+                            {
+                              type: "button",
+                              class: _normalizeClass7(["am-pill", { active: libraryFilter.value === "all" }]),
+                              onClick: _cache[12] || (_cache[12] = ($event) => libraryFilter.value = "all")
+                            },
+                            " \u5168\u90E8\u6B4C\u5355 ",
+                            2
+                            /* CLASS */
+                          ),
+                          _createElementVNode8(
+                            "button",
+                            {
+                              type: "button",
+                              class: _normalizeClass7(["am-pill", { active: libraryFilter.value === "owned" }]),
+                              onClick: _cache[13] || (_cache[13] = ($event) => libraryFilter.value = "owned")
+                            },
+                            " \u6211\u521B\u5EFA\u7684 ",
+                            2
+                            /* CLASS */
+                          ),
+                          _createElementVNode8(
+                            "button",
+                            {
+                              type: "button",
+                              class: _normalizeClass7(["am-pill", { active: libraryFilter.value === "collected" }]),
+                              onClick: _cache[14] || (_cache[14] = ($event) => libraryFilter.value = "collected")
+                            },
+                            " \u6211\u6536\u85CF\u7684 ",
+                            2
+                            /* CLASS */
+                          ),
+                          autoSyncActive.value ? (_openBlock9(), _createElementBlock9("span", _hoisted_362, [..._cache[82] || (_cache[82] = [
+                            _createElementVNode8(
+                              "span",
+                              { class: "am-sync-chip-dot" },
+                              null,
+                              -1
+                              /* CACHED */
+                            ),
+                            _createElementVNode8(
+                              "span",
+                              null,
+                              "\u81EA\u52A8\u540C\u6B65",
+                              -1
+                              /* CACHED */
+                            )
+                          ])])) : _createCommentVNode8("v-if", true)
+                        ]),
+                        _createElementVNode8("div", _hoisted_37, [
+                          _unref6(state).signedIn ? (_openBlock9(), _createBlock5(UiButton_default, {
+                            key: 0,
+                            variant: "secondary",
+                            size: "sm",
+                            onClick: _cache[15] || (_cache[15] = ($event) => showSyncLikesModal.value = true)
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(Heart), { size: 13 }),
+                              _cache[83] || (_cache[83] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u540C\u6B65\u300C\u6211\u559C\u6B22\u300D",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          })) : _createCommentVNode8("v-if", true),
+                          _unref6(state).signedIn ? (_openBlock9(), _createBlock5(UiButton_default, {
+                            key: 1,
+                            variant: "secondary",
+                            size: "sm",
+                            onClick: _cache[16] || (_cache[16] = ($event) => openPushModalDialog())
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(Upload), { size: 13 }),
+                              _cache[84] || (_cache[84] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u63A8\u9001\u672C\u5730\u6B4C\u5355",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          })) : _createCommentVNode8("v-if", true),
+                          _unref6(state).signedIn ? (_openBlock9(), _createBlock5(UiButton_default, {
+                            key: 2,
+                            variant: "secondary",
+                            size: "sm",
+                            onClick: _cache[17] || (_cache[17] = ($event) => showCreateModal.value = true)
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(Plus), { size: 13.5 }),
+                              _cache[85] || (_cache[85] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u65B0\u5EFA\u6B4C\u5355",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          })) : _createCommentVNode8("v-if", true),
+                          _createVNode4(UiButton_default, {
+                            variant: "outline",
+                            size: "sm",
+                            onClick: _cache[18] || (_cache[18] = ($event) => _unref6(openImportDialog)())
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(Link2), { size: 13 }),
+                              _cache[86] || (_cache[86] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u94FE\u63A5\u5BFC\u5165",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          })
+                        ])
+                      ]),
+                      _unref6(state).signedIn && filteredQqPlaylists.value.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_38, [
+                        (_openBlock9(true), _createElementBlock9(
+                          _Fragment6,
+                          null,
+                          _renderList4(filteredQqPlaylists.value, (pl) => {
+                            return _openBlock9(), _createBlock5(ArtworkCard_default, {
+                              key: pl.id,
+                              title: pl.name,
+                              subtitle: `${pl.trackCount} \u9996 \xB7 ${pl.isFavoriteDir ? "\u7EA2\u5FC3\u6536\u85CF" : pl.owned ? "\u81EA\u5EFA\u6B4C\u5355" : pl.author || "\u6536\u85CF\u6B4C\u5355"}`,
+                              "artwork-url": pl.artworkUrl,
+                              "favorite-card": pl.isFavoriteDir,
+                              badge: pl.isFavoriteDir ? "\u6211\u559C\u6B22" : pl.owned ? "\u81EA\u5EFA" : void 0,
+                              "separate-play-action": "",
+                              "play-loading": playingPlaylistId.value === pl.id,
+                              "show-menu-button": "",
+                              onOpen: ($event) => openPlaylistOptimistic(pl),
+                              onPlay: ($event) => handleDirectPlayPlaylist(pl),
+                              onPrefetch: ($event) => handlePrefetchPlaylist(pl),
+                              onContextmenu: (e) => openLibraryPlaylistMenu(e, pl)
+                            }, null, 8, ["title", "subtitle", "artwork-url", "favorite-card", "badge", "play-loading", "onOpen", "onPlay", "onPrefetch", "onContextmenu"]);
+                          }),
+                          128
+                          /* KEYED_FRAGMENT */
+                        ))
+                      ])) : _unref6(state).signedIn ? (_openBlock9(), _createElementBlock9("div", _hoisted_39, [
+                        _createVNode4(_unref6(Music2), { size: 36 }),
+                        _cache[89] || (_cache[89] = _createElementVNode8(
+                          "h3",
+                          null,
+                          "\u6682\u65E0\u5339\u914D\u7684\u6B4C\u5355",
+                          -1
+                          /* CACHED */
+                        )),
+                        _cache[90] || (_cache[90] = _createElementVNode8(
+                          "p",
+                          null,
+                          "\u4F60\u53EF\u4EE5\u65B0\u5EFA\u4E00\u4E2A QQ\u97F3\u4E50\u81EA\u5EFA\u6B4C\u5355\uFF0C\u6216\u901A\u8FC7\u6B4C\u5355\u94FE\u63A5\u4E00\u952E\u5BFC\u5165",
+                          -1
+                          /* CACHED */
+                        )),
+                        _createElementVNode8("div", _hoisted_40, [
+                          _createVNode4(UiButton_default, {
+                            variant: "primary",
+                            size: "md",
+                            pill: "",
+                            onClick: _cache[19] || (_cache[19] = ($event) => showCreateModal.value = true)
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(Plus), { size: 14 }),
+                              _cache[87] || (_cache[87] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u65B0\u5EFA\u6B4C\u5355",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          }),
+                          _createVNode4(UiButton_default, {
+                            variant: "secondary",
+                            size: "md",
+                            pill: "",
+                            onClick: _cache[20] || (_cache[20] = ($event) => _unref6(openImportDialog)())
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(Link2), { size: 14 }),
+                              _cache[88] || (_cache[88] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u7C98\u8D34\u94FE\u63A5\u5BFC\u5165",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          })
+                        ])
+                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_41, [
+                        _createVNode4(_unref6(Heart), { size: 36 }),
+                        _cache[93] || (_cache[93] = _createElementVNode8(
+                          "h3",
+                          null,
+                          "\u8FDE\u63A5\u4F60\u7684 QQ\u97F3\u4E50\u4E2A\u4EBA\u66F2\u5E93",
+                          -1
+                          /* CACHED */
+                        )),
+                        _cache[94] || (_cache[94] = _createElementVNode8(
+                          "p",
+                          null,
+                          " \u70B9\u51FB\u6F9C\u97F3\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u6DFB\u52A0\u300CQQ\u97F3\u4E50\u8D26\u53F7\u300D\uFF08\u652F\u6301\u624B\u673A QQ\u3001\u5FAE\u4FE1\u626B\u7801\u53CA Cookie\uFF09\uFF0C\u5373\u53EF\u5728\u6B64\u6D4F\u89C8\u5E76\u53CC\u5411\u540C\u6B65\u4F60\u7684\u300C\u6211\u559C\u6B22\u300D\u4E0E\u5168\u90E8\u6B4C\u5355\u3002 ",
+                          -1
+                          /* CACHED */
+                        )),
+                        _createElementVNode8("div", _hoisted_422, [
+                          _createVNode4(UiButton_default, {
+                            variant: "primary",
+                            size: "md",
+                            pill: "",
+                            onClick: _cache[21] || (_cache[21] = ($event) => _unref6(openImportDialog)())
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(Link2), { size: 14 }),
+                              _cache[91] || (_cache[91] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u514D\u767B\u5F55\u5BFC\u5165\u516C\u5F00\u6B4C\u5355\u94FE\u63A5",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          }),
+                          _createVNode4(UiButton_default, {
+                            variant: "secondary",
+                            size: "md",
+                            pill: "",
+                            onClick: _cache[22] || (_cache[22] = ($event) => handleTabSelect("explore"))
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(MicVocal), { size: 14 }),
+                              _cache[92] || (_cache[92] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u6D4F\u89C8\u70ED\u95E8\u6B4C\u624B\u4E0E\u4E13\u8F91",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          })
+                        ])
+                      ]))
+                    ]))
+                  ]),
+                  _: 1
+                  /* STABLE */
+                }, 8, ["name"])
+              ])) : currentTab.value === "explore" ? (_openBlock9(), _createElementBlock9("section", _hoisted_432, [
+                _createVNode4(_Transition3, {
+                  name: exploreTransitionName.value,
+                  mode: "out-in",
+                  onBeforeEnter: applyPendingScroll,
+                  onAfterEnter: confirmPendingScroll
+                }, {
+                  default: _withCtx3(() => [
+                    displayAlbumDetail.value ? (_openBlock9(), _createElementBlock9("div", {
+                      key: exploreStageKey.value,
+                      class: "am-detail-page"
+                    }, [
+                      _createElementVNode8("nav", _hoisted_442, [
+                        _createElementVNode8("button", {
+                          type: "button",
+                          class: "am-back-pill",
+                          onClick: backFromAlbum
+                        }, [
+                          _createVNode4(_unref6(ArrowLeft), { size: 14.5 }),
+                          _createElementVNode8(
+                            "span",
+                            null,
+                            _toDisplayString6(previousArtistMidBeforeAlbum.value || displayAlbumDetail.value.album.artistMid ? displayAlbumDetail.value.album.artistName || "\u6B4C\u624B\u4E3B\u9875" : crossTabOrigin.value ? crossTabOrigin.value.label : _unref6(state).searchResults ? `\u641C\u7D22\u300C${_unref6(state).searchResults.keyword}\u300D` : "\u6B4C\u624B\u4E0E\u4E13\u8F91"),
+                            1
+                            /* TEXT */
+                          )
+                        ]),
+                        previousArtistMidBeforeAlbum.value || displayAlbumDetail.value.album.artistMid || crossTabOrigin.value || _unref6(state).searchResults ? (_openBlock9(), _createElementBlock9("button", {
+                          key: 0,
+                          type: "button",
+                          class: "am-crumb-root",
+                          onClick: resetExploreToHome
+                        }, " \u6B4C\u624B\u4E0E\u4E13\u8F91 ")) : _createCommentVNode8("v-if", true)
+                      ]),
+                      _createElementVNode8("div", _hoisted_452, [
+                        displayAlbumDetail.value.album.artworkUrl ? (_openBlock9(), _createElementBlock9(
+                          "div",
+                          {
+                            key: 0,
+                            class: "am-editorial-glow",
+                            style: _normalizeStyle5({ backgroundImage: `url(${displayAlbumDetail.value.album.artworkUrl})` })
+                          },
+                          null,
+                          4
+                          /* STYLE */
+                        )) : _createCommentVNode8("v-if", true),
+                        displayAlbumDetail.value.album.artworkUrl ? (_openBlock9(), _createElementBlock9("img", {
+                          key: 1,
+                          src: displayAlbumDetail.value.album.artworkUrl,
+                          class: "am-editorial-art album",
+                          alt: ""
+                        }, null, 8, _hoisted_46)) : (_openBlock9(), _createElementBlock9("div", _hoisted_47, [
+                          _createVNode4(_unref6(Disc3), { size: 36 })
+                        ])),
+                        _createElementVNode8("div", _hoisted_48, [
+                          _cache[96] || (_cache[96] = _createElementVNode8(
                             "span",
                             { class: "am-editorial-eyebrow" },
                             "ALBUM \xB7 \u4E13\u8F91",
                             -1
                             /* CACHED */
                           )),
-                          _createElementVNode6(
+                          _createElementVNode8(
                             "h1",
-                            _hoisted_29,
-                            _toDisplayString5(_unref5(state).albumDetail.album.title),
+                            _hoisted_49,
+                            _toDisplayString6(displayAlbumDetail.value.album.title),
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode6("div", _hoisted_30, [
-                            _unref5(state).albumDetail.album.artistMid ? (_openBlock7(), _createElementBlock7(
+                          _createElementVNode8("div", _hoisted_50, [
+                            displayAlbumDetail.value.album.artistMid ? (_openBlock9(), _createElementBlock9(
                               "button",
                               {
                                 key: 0,
                                 type: "button",
                                 class: "am-author-link",
-                                onClick: _cache[13] || (_cache[13] = ($event) => openArtist(_unref5(state).albumDetail.album.artistMid, "pop"))
+                                onClick: _cache[23] || (_cache[23] = ($event) => openArtist(displayAlbumDetail.value.album.artistMid, {
+                                  name: displayAlbumDetail.value.album.artistName,
+                                  direction: "pop"
+                                }))
                               },
-                              _toDisplayString5(_unref5(state).albumDetail.album.artistName),
+                              _toDisplayString6(displayAlbumDetail.value.album.artistName || "\u67E5\u770B\u6B4C\u624B"),
                               1
                               /* TEXT */
-                            )) : (_openBlock7(), _createElementBlock7(
+                            )) : displayAlbumDetail.value.album.artistName ? (_openBlock9(), _createElementBlock9(
                               "span",
-                              _hoisted_31,
-                              _toDisplayString5(_unref5(state).albumDetail.album.artistName),
+                              _hoisted_51,
+                              _toDisplayString6(displayAlbumDetail.value.album.artistName),
                               1
                               /* TEXT */
-                            )),
-                            _unref5(state).albumDetail.album.releaseDate ? (_openBlock7(), _createElementBlock7(
-                              "span",
-                              _hoisted_322,
-                              " \xB7 " + _toDisplayString5(_unref5(state).albumDetail.album.releaseDate),
-                              1
-                              /* TEXT */
-                            )) : _createCommentVNode6("v-if", true),
-                            _createElementVNode6(
-                              "span",
-                              null,
-                              "\xB7 " + _toDisplayString5(_unref5(state).albumDetail.tracks.length) + " \u9996\u6B4C\u66F2",
-                              1
-                              /* TEXT */
-                            )
+                            )) : _createCommentVNode8("v-if", true),
+                            displayAlbumDetail.value.album.releaseDate ? (_openBlock9(), _createElementBlock9("span", _hoisted_522, [
+                              displayAlbumDetail.value.album.artistName || displayAlbumDetail.value.album.artistMid ? (_openBlock9(), _createElementBlock9(
+                                _Fragment6,
+                                { key: 0 },
+                                [
+                                  _createTextVNode(" \xB7 ")
+                                ],
+                                64
+                                /* STABLE_FRAGMENT */
+                              )) : _createCommentVNode8("v-if", true),
+                              _createTextVNode(
+                                " " + _toDisplayString6(displayAlbumDetail.value.album.releaseDate),
+                                1
+                                /* TEXT */
+                              )
+                            ])) : _createCommentVNode8("v-if", true),
+                            _createElementVNode8("span", null, [
+                              displayAlbumDetail.value.album.artistName || displayAlbumDetail.value.album.artistMid || displayAlbumDetail.value.album.releaseDate ? (_openBlock9(), _createElementBlock9(
+                                _Fragment6,
+                                { key: 0 },
+                                [
+                                  _createTextVNode(" \xB7 ")
+                                ],
+                                64
+                                /* STABLE_FRAGMENT */
+                              )) : _createCommentVNode8("v-if", true),
+                              _createTextVNode(
+                                " " + _toDisplayString6(displayAlbumDetail.value.loading && !displayAlbumDetail.value.tracks.length ? "\u6B63\u5728\u8BFB\u53D6\u66F2\u76EE\u2026" : `${displayAlbumDetail.value.tracks.length} \u9996\u6B4C\u66F2`),
+                                1
+                                /* TEXT */
+                              )
+                            ])
                           ]),
-                          _unref5(state).albumDetail.album.description ? (_openBlock7(), _createElementBlock7(
+                          displayAlbumDetail.value.album.description ? (_openBlock9(), _createElementBlock9(
                             "p",
                             {
                               key: 0,
-                              class: _normalizeClass5(["am-editorial-bio", { expanded: bioExpanded.value }]),
-                              onClick: _cache[14] || (_cache[14] = ($event) => bioExpanded.value = !bioExpanded.value)
+                              class: _normalizeClass7(["am-editorial-bio", { expanded: bioExpanded.value }]),
+                              onClick: _cache[24] || (_cache[24] = ($event) => bioExpanded.value = !bioExpanded.value)
                             },
-                            _toDisplayString5(_unref5(state).albumDetail.album.description),
+                            _toDisplayString6(displayAlbumDetail.value.album.description),
                             3
                             /* TEXT, CLASS */
-                          )) : _createCommentVNode6("v-if", true),
-                          _createElementVNode6("div", _hoisted_332, [
+                          )) : _createCommentVNode8("v-if", true),
+                          _createElementVNode8("div", _hoisted_532, [
                             _createVNode4(UiButton_default, {
                               variant: "primary",
                               size: "md",
                               pill: "",
-                              onClick: _cache[15] || (_cache[15] = ($event) => playTrackFromList(_unref5(state).albumDetail.tracks))
+                              disabled: !displayAlbumDetail.value.tracks.length,
+                              onClick: _cache[25] || (_cache[25] = ($event) => playTrackFromList(displayAlbumDetail.value.tracks))
                             }, {
-                              default: _withCtx2(() => [
-                                _createVNode4(_unref5(Play), {
+                              default: _withCtx3(() => [
+                                _createVNode4(_unref6(Play), {
                                   size: 14,
                                   fill: "currentColor"
                                 }),
-                                _cache[65] || (_cache[65] = _createElementVNode6(
+                                _cache[95] || (_cache[95] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u64AD\u653E\u6574\u5F20\u4E13\u8F91",
@@ -22904,122 +26031,187 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
                               ]),
                               _: 1
                               /* STABLE */
-                            })
+                            }, 8, ["disabled"])
                           ])
                         ])
                       ]),
-                      _createElementVNode6("div", _hoisted_342, [
-                        (_openBlock7(true), _createElementBlock7(
-                          _Fragment3,
+                      displayAlbumDetail.value.loading && !displayAlbumDetail.value.tracks.length ? (_openBlock9(), _createBlock5(TrackListSkeleton_default, {
+                        key: 0,
+                        "show-cover": false,
+                        count: 8
+                      })) : displayAlbumDetail.value.error && !displayAlbumDetail.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_542, [
+                        _createVNode4(_unref6(Disc3), { size: 32 }),
+                        _cache[98] || (_cache[98] = _createElementVNode8(
+                          "h3",
                           null,
-                          _renderList2(_unref5(state).albumDetail.tracks, (track, idx) => {
-                            return _openBlock7(), _createBlock4(TrackRow_default, {
+                          "\u8BFB\u53D6\u4E13\u8F91\u4FE1\u606F\u5931\u8D25",
+                          -1
+                          /* CACHED */
+                        )),
+                        _createElementVNode8(
+                          "p",
+                          null,
+                          _toDisplayString6(displayAlbumDetail.value.error),
+                          1
+                          /* TEXT */
+                        ),
+                        _createVNode4(UiButton_default, {
+                          variant: "secondary",
+                          size: "sm",
+                          pill: "",
+                          onClick: _cache[26] || (_cache[26] = ($event) => openAlbum(displayAlbumDetail.value.album.mid, {
+                            title: displayAlbumDetail.value.album.title,
+                            artistName: displayAlbumDetail.value.album.artistName,
+                            artistMid: displayAlbumDetail.value.album.artistMid,
+                            artworkUrl: displayAlbumDetail.value.album.artworkUrl,
+                            releaseDate: displayAlbumDetail.value.album.releaseDate,
+                            fromArtistMid: previousArtistMidBeforeAlbum.value || void 0,
+                            force: true
+                          }))
+                        }, {
+                          default: _withCtx3(() => [
+                            _createVNode4(_unref6(RefreshCw), { size: 13 }),
+                            _cache[97] || (_cache[97] = _createElementVNode8(
+                              "span",
+                              null,
+                              "\u91CD\u8BD5\u52A0\u8F7D",
+                              -1
+                              /* CACHED */
+                            ))
+                          ]),
+                          _: 1
+                          /* STABLE */
+                        })
+                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_552, [
+                        (_openBlock9(true), _createElementBlock9(
+                          _Fragment6,
+                          null,
+                          _renderList4(displayAlbumDetail.value.tracks, (track, idx) => {
+                            return _openBlock9(), _createBlock5(TrackRow_default, {
                               key: track.id,
                               track,
                               index: idx,
                               "show-cover": false,
-                              onPlay: _cache[16] || (_cache[16] = (t) => playTrackFromList(_unref5(state).albumDetail.tracks, t)),
-                              onOpenArtist: _cache[17] || (_cache[17] = (mid) => openArtist(mid, "push"))
+                              onPlay: _cache[27] || (_cache[27] = (t) => playTrackFromList(displayAlbumDetail.value.tracks, t)),
+                              onOpenArtist: _cache[28] || (_cache[28] = (mid, name) => openArtist(mid, { name, direction: "push" })),
+                              onContextmenu: _cache[29] || (_cache[29] = (e, t) => openTrackMenu(e, t, displayAlbumDetail.value.tracks))
                             }, null, 8, ["track", "index"]);
                           }),
                           128
                           /* KEYED_FRAGMENT */
                         ))
-                      ])
-                    ])) : _unref5(state).artistDetail ? (_openBlock7(), _createElementBlock7("div", {
+                      ]))
+                    ])) : displayArtistDetail.value ? (_openBlock9(), _createElementBlock9("div", {
                       key: exploreStageKey.value,
                       class: "am-detail-page"
                     }, [
-                      _createElementVNode6("nav", _hoisted_35, [
-                        _createElementVNode6("button", {
+                      _createElementVNode8("nav", _hoisted_56, [
+                        _createElementVNode8("button", {
                           type: "button",
                           class: "am-back-pill",
-                          onClick: resetExploreToHome
+                          onClick: backFromArtist
                         }, [
-                          _createVNode4(_unref5(ArrowLeft), { size: 14.5 }),
-                          _cache[67] || (_cache[67] = _createElementVNode6(
+                          _createVNode4(_unref6(ArrowLeft), { size: 14.5 }),
+                          _createElementVNode8(
                             "span",
                             null,
-                            "\u6B4C\u624B\u4E0E\u4E13\u8F91",
-                            -1
-                            /* CACHED */
-                          ))
-                        ])
+                            _toDisplayString6(crossTabOrigin.value ? crossTabOrigin.value.label : _unref6(state).searchResults ? `\u641C\u7D22\u300C${_unref6(state).searchResults.keyword}\u300D` : "\u6B4C\u624B\u4E0E\u4E13\u8F91"),
+                            1
+                            /* TEXT */
+                          )
+                        ]),
+                        crossTabOrigin.value || _unref6(state).searchResults ? (_openBlock9(), _createElementBlock9("button", {
+                          key: 0,
+                          type: "button",
+                          class: "am-crumb-root",
+                          onClick: resetExploreToHome
+                        }, " \u6B4C\u624B\u4E0E\u4E13\u8F91 ")) : _createCommentVNode8("v-if", true)
                       ]),
-                      _createElementVNode6("div", _hoisted_36, [
-                        _unref5(state).artistDetail.artist.avatarUrl ? (_openBlock7(), _createElementBlock7(
+                      _createElementVNode8("div", _hoisted_57, [
+                        displayArtistDetail.value.artist.avatarUrl ? (_openBlock9(), _createElementBlock9(
                           "div",
                           {
                             key: 0,
                             class: "am-editorial-glow",
-                            style: _normalizeStyle3({ backgroundImage: `url(${_unref5(state).artistDetail.artist.avatarUrl})` })
+                            style: _normalizeStyle5({ backgroundImage: `url(${displayArtistDetail.value.artist.avatarUrl})` })
                           },
                           null,
                           4
                           /* STYLE */
-                        )) : _createCommentVNode6("v-if", true),
-                        _unref5(state).artistDetail.artist.avatarUrl ? (_openBlock7(), _createElementBlock7("img", {
+                        )) : _createCommentVNode8("v-if", true),
+                        displayArtistDetail.value.artist.avatarUrl ? (_openBlock9(), _createElementBlock9("img", {
                           key: 1,
-                          src: _unref5(state).artistDetail.artist.avatarUrl,
+                          src: displayArtistDetail.value.artist.avatarUrl,
                           class: "am-editorial-art artist",
                           alt: ""
-                        }, null, 8, _hoisted_37)) : _createCommentVNode6("v-if", true),
-                        _createElementVNode6("div", _hoisted_38, [
-                          _cache[69] || (_cache[69] = _createElementVNode6(
+                        }, null, 8, _hoisted_58)) : (_openBlock9(), _createElementBlock9("div", _hoisted_59, [
+                          _createVNode4(_unref6(MicVocal), { size: 36 })
+                        ])),
+                        _createElementVNode8("div", _hoisted_60, [
+                          _cache[100] || (_cache[100] = _createElementVNode8(
                             "span",
                             { class: "am-editorial-eyebrow" },
                             "ARTIST \xB7 \u6B4C\u624B",
                             -1
                             /* CACHED */
                           )),
-                          _createElementVNode6(
+                          _createElementVNode8(
                             "h1",
-                            _hoisted_39,
-                            _toDisplayString5(_unref5(state).artistDetail.artist.name),
+                            _hoisted_61,
+                            _toDisplayString6(displayArtistDetail.value.artist.name),
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode6("div", _hoisted_40, [
-                            _createElementVNode6(
-                              "span",
-                              null,
-                              _toDisplayString5(_unref5(state).artistDetail.artist.songCount || _unref5(state).artistDetail.topTracks.length) + " \u9996\u5355\u66F2 ",
-                              1
-                              /* TEXT */
-                            ),
-                            _unref5(state).artistDetail.artist.albumCount ? (_openBlock7(), _createElementBlock7(
-                              "span",
-                              _hoisted_41,
-                              " \xB7 " + _toDisplayString5(_unref5(state).artistDetail.artist.albumCount) + " \u5F20\u4E13\u8F91 ",
-                              1
-                              /* TEXT */
-                            )) : _createCommentVNode6("v-if", true)
+                          _createElementVNode8("div", _hoisted_622, [
+                            displayArtistDetail.value.loading && !displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("span", _hoisted_632, " \u6B63\u5728\u8BFB\u53D6\u5355\u66F2\u4E0E\u4EE3\u8868\u4E13\u8F91\u2026 ")) : (_openBlock9(), _createElementBlock9(
+                              _Fragment6,
+                              { key: 1 },
+                              [
+                                _createElementVNode8(
+                                  "span",
+                                  null,
+                                  _toDisplayString6(displayArtistDetail.value.artist.songCount || displayArtistDetail.value.topTracks.length) + " \u9996\u5355\u66F2 ",
+                                  1
+                                  /* TEXT */
+                                ),
+                                displayArtistDetail.value.artist.albumCount ? (_openBlock9(), _createElementBlock9(
+                                  "span",
+                                  _hoisted_642,
+                                  " \xB7 " + _toDisplayString6(displayArtistDetail.value.artist.albumCount) + " \u5F20\u4E13\u8F91 ",
+                                  1
+                                  /* TEXT */
+                                )) : _createCommentVNode8("v-if", true)
+                              ],
+                              64
+                              /* STABLE_FRAGMENT */
+                            ))
                           ]),
-                          _unref5(state).artistDetail.artist.description ? (_openBlock7(), _createElementBlock7(
+                          displayArtistDetail.value.artist.description ? (_openBlock9(), _createElementBlock9(
                             "p",
                             {
                               key: 0,
-                              class: _normalizeClass5(["am-editorial-bio", { expanded: bioExpanded.value }]),
+                              class: _normalizeClass7(["am-editorial-bio", { expanded: bioExpanded.value }]),
                               title: "\u70B9\u51FB\u5C55\u5F00\u6216\u6536\u8D77\u7B80\u4ECB",
-                              onClick: _cache[18] || (_cache[18] = ($event) => bioExpanded.value = !bioExpanded.value)
+                              onClick: _cache[30] || (_cache[30] = ($event) => bioExpanded.value = !bioExpanded.value)
                             },
-                            _toDisplayString5(_unref5(state).artistDetail.artist.description),
+                            _toDisplayString6(displayArtistDetail.value.artist.description),
                             3
                             /* TEXT, CLASS */
-                          )) : _createCommentVNode6("v-if", true),
-                          _createElementVNode6("div", _hoisted_422, [
+                          )) : _createCommentVNode8("v-if", true),
+                          _createElementVNode8("div", _hoisted_65, [
                             _createVNode4(UiButton_default, {
                               variant: "primary",
                               size: "md",
                               pill: "",
-                              onClick: _cache[19] || (_cache[19] = ($event) => playTrackFromList(_unref5(state).artistDetail.topTracks))
+                              disabled: !displayArtistDetail.value.topTracks.length,
+                              onClick: _cache[31] || (_cache[31] = ($event) => playTrackFromList(displayArtistDetail.value.topTracks))
                             }, {
-                              default: _withCtx2(() => [
-                                _createVNode4(_unref5(Play), {
+                              default: _withCtx3(() => [
+                                _createVNode4(_unref6(Play), {
                                   size: 14,
                                   fill: "currentColor"
                                 }),
-                                _cache[68] || (_cache[68] = _createElementVNode6(
+                                _cache[99] || (_cache[99] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u64AD\u653E\u70ED\u95E8\u5355\u66F2",
@@ -23029,89 +26221,156 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
                               ]),
                               _: 1
                               /* STABLE */
-                            })
+                            }, 8, ["disabled"])
                           ])
                         ])
                       ]),
-                      _createCommentVNode6(" Artist Top Songs (2-Column Apple Music Grid) "),
-                      _unref5(state).artistDetail.topTracks.length ? (_openBlock7(), _createElementBlock7("div", _hoisted_432, [
-                        _cache[70] || (_cache[70] = _createElementVNode6(
-                          "div",
-                          { class: "am-section-head" },
-                          [
-                            _createElementVNode6("h3", { class: "am-section-title" }, "\u70ED\u95E8\u5355\u66F2")
-                          ],
+                      displayArtistDetail.value.loading && !displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createBlock5(TrackListSkeleton_default, {
+                        key: 0,
+                        count: 8,
+                        "two-col": ""
+                      })) : displayArtistDetail.value.error && !displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_66, [
+                        _createVNode4(_unref6(MicVocal), { size: 32 }),
+                        _cache[102] || (_cache[102] = _createElementVNode8(
+                          "h3",
+                          null,
+                          "\u8BFB\u53D6\u6B4C\u624B\u4E3B\u9875\u5931\u8D25",
                           -1
                           /* CACHED */
                         )),
-                        _createElementVNode6("div", _hoisted_442, [
-                          (_openBlock7(true), _createElementBlock7(
-                            _Fragment3,
-                            null,
-                            _renderList2(_unref5(state).artistDetail.topTracks.slice(0, 16), (track, idx) => {
-                              return _openBlock7(), _createBlock4(TrackRow_default, {
-                                key: track.id,
-                                track,
-                                index: idx,
-                                onPlay: _cache[20] || (_cache[20] = (t) => playTrackFromList(_unref5(state).artistDetail.topTracks, t)),
-                                onOpenAlbum: _cache[21] || (_cache[21] = (albMid) => openAlbum(albMid, _unref5(state).artistDetail.artist.mid))
-                              }, null, 8, ["track", "index"]);
-                            }),
-                            128
-                            /* KEYED_FRAGMENT */
-                          ))
-                        ])
-                      ])) : _createCommentVNode6("v-if", true),
-                      _createCommentVNode6(" Artist Albums Shelf "),
-                      _unref5(state).artistDetail.albums?.length ? (_openBlock7(), _createElementBlock7("div", _hoisted_45, [
-                        _cache[71] || (_cache[71] = _createElementVNode6(
-                          "div",
-                          { class: "am-section-head" },
-                          [
-                            _createElementVNode6("h3", { class: "am-section-title" }, "\u4EE3\u8868\u4E13\u8F91")
-                          ],
-                          -1
-                          /* CACHED */
-                        )),
-                        _createElementVNode6("div", _hoisted_46, [
-                          (_openBlock7(true), _createElementBlock7(
-                            _Fragment3,
-                            null,
-                            _renderList2(_unref5(state).artistDetail.albums, (alb) => {
-                              return _openBlock7(), _createBlock4(ArtworkCard_default, {
-                                key: alb.mid,
-                                title: alb.title,
-                                subtitle: alb.releaseDate || _unref5(state).artistDetail.artist.name,
-                                "artwork-url": alb.artworkUrl,
-                                onOpen: ($event) => openAlbum(alb.mid, _unref5(state).artistDetail.artist.mid)
-                              }, null, 8, ["title", "subtitle", "artwork-url", "onOpen"]);
-                            }),
-                            128
-                            /* KEYED_FRAGMENT */
-                          ))
-                        ])
-                      ])) : _createCommentVNode6("v-if", true)
-                    ])) : (_openBlock7(), _createElementBlock7("div", {
+                        _createElementVNode8(
+                          "p",
+                          null,
+                          _toDisplayString6(displayArtistDetail.value.error),
+                          1
+                          /* TEXT */
+                        ),
+                        _createVNode4(UiButton_default, {
+                          variant: "secondary",
+                          size: "sm",
+                          pill: "",
+                          onClick: _cache[32] || (_cache[32] = ($event) => openArtist(displayArtistDetail.value.artist.mid, {
+                            name: displayArtistDetail.value.artist.name,
+                            avatarUrl: displayArtistDetail.value.artist.avatarUrl,
+                            force: true
+                          }))
+                        }, {
+                          default: _withCtx3(() => [
+                            _createVNode4(_unref6(RefreshCw), { size: 13 }),
+                            _cache[101] || (_cache[101] = _createElementVNode8(
+                              "span",
+                              null,
+                              "\u91CD\u8BD5\u52A0\u8F7D",
+                              -1
+                              /* CACHED */
+                            ))
+                          ]),
+                          _: 1
+                          /* STABLE */
+                        })
+                      ])) : (_openBlock9(), _createElementBlock9(
+                        _Fragment6,
+                        { key: 2 },
+                        [
+                          _createCommentVNode8(" Artist Top Songs (2-Column Apple Music Grid) "),
+                          displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_67, [
+                            _cache[103] || (_cache[103] = _createElementVNode8(
+                              "div",
+                              { class: "am-section-head" },
+                              [
+                                _createElementVNode8("h3", { class: "am-section-title" }, "\u70ED\u95E8\u5355\u66F2")
+                              ],
+                              -1
+                              /* CACHED */
+                            )),
+                            _createElementVNode8("div", _hoisted_68, [
+                              (_openBlock9(true), _createElementBlock9(
+                                _Fragment6,
+                                null,
+                                _renderList4(displayArtistDetail.value.topTracks.slice(0, 16), (track, idx) => {
+                                  return _openBlock9(), _createBlock5(TrackRow_default, {
+                                    key: track.id,
+                                    track,
+                                    index: idx,
+                                    onPlay: _cache[33] || (_cache[33] = (t) => playTrackFromList(displayArtistDetail.value.topTracks, t)),
+                                    onOpenAlbum: _cache[34] || (_cache[34] = (albMid, albTitle, albArt, albArtist) => openAlbum(albMid, {
+                                      title: albTitle,
+                                      artworkUrl: albArt,
+                                      artistName: albArtist || displayArtistDetail.value.artist.name,
+                                      artistMid: displayArtistDetail.value.artist.mid,
+                                      fromArtistMid: displayArtistDetail.value.artist.mid
+                                    })),
+                                    onContextmenu: _cache[35] || (_cache[35] = (e, t) => openTrackMenu(e, t, displayArtistDetail.value.topTracks))
+                                  }, null, 8, ["track", "index"]);
+                                }),
+                                128
+                                /* KEYED_FRAGMENT */
+                              ))
+                            ])
+                          ])) : _createCommentVNode8("v-if", true),
+                          _createCommentVNode8(" Artist Albums Shelf "),
+                          displayArtistDetail.value.albums?.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_69, [
+                            _cache[104] || (_cache[104] = _createElementVNode8(
+                              "div",
+                              { class: "am-section-head" },
+                              [
+                                _createElementVNode8("h3", { class: "am-section-title" }, "\u4EE3\u8868\u4E13\u8F91")
+                              ],
+                              -1
+                              /* CACHED */
+                            )),
+                            _createElementVNode8("div", _hoisted_70, [
+                              (_openBlock9(true), _createElementBlock9(
+                                _Fragment6,
+                                null,
+                                _renderList4(displayArtistDetail.value.albums, (alb) => {
+                                  return _openBlock9(), _createBlock5(ArtworkCard_default, {
+                                    key: alb.mid,
+                                    title: alb.title,
+                                    subtitle: alb.releaseDate || displayArtistDetail.value.artist.name,
+                                    "artwork-url": alb.artworkUrl,
+                                    "show-menu-button": "",
+                                    onOpen: ($event) => openAlbum(alb.mid, {
+                                      title: alb.title,
+                                      artistName: alb.artistName || displayArtistDetail.value.artist.name,
+                                      artistMid: alb.artistMid || displayArtistDetail.value.artist.mid,
+                                      artworkUrl: alb.artworkUrl,
+                                      releaseDate: alb.releaseDate,
+                                      fromArtistMid: displayArtistDetail.value.artist.mid
+                                    }),
+                                    onContextmenu: (e) => openAlbumCardMenu(e, alb)
+                                  }, null, 8, ["title", "subtitle", "artwork-url", "onOpen", "onContextmenu"]);
+                                }),
+                                128
+                                /* KEYED_FRAGMENT */
+                              ))
+                            ])
+                          ])) : _createCommentVNode8("v-if", true)
+                        ],
+                        64
+                        /* STABLE_FRAGMENT */
+                      ))
+                    ])) : (_openBlock9(), _createElementBlock9("div", {
                       key: exploreStageKey.value,
                       class: "am-explore-home"
                     }, [
-                      _createCommentVNode6(" Unified Apple Music Spotlight Search Capsule "),
-                      _createElementVNode6("div", _hoisted_47, [
-                        _createElementVNode6(
+                      _createCommentVNode8(" Unified Apple Music Spotlight Search Capsule "),
+                      _createElementVNode8("div", _hoisted_71, [
+                        _createElementVNode8(
                           "form",
                           {
                             class: "am-spotlight-capsule",
-                            onSubmit: _withModifiers4(handleSearchSubmit, ["prevent"])
+                            onSubmit: _withModifiers5(handleSearchSubmit, ["prevent"])
                           },
                           [
-                            _createVNode4(_unref5(Search), {
+                            _createVNode4(_unref6(Search), {
                               size: 15.5,
                               class: "am-spotlight-icon"
                             }),
-                            _withDirectives(_createElementVNode6(
+                            _withDirectives(_createElementVNode8(
                               "input",
                               {
-                                "onUpdate:modelValue": _cache[22] || (_cache[22] = ($event) => searchQuery.value = $event),
+                                "onUpdate:modelValue": _cache[36] || (_cache[36] = ($event) => searchQuery.value = $event),
                                 type: "text",
                                 class: "am-spotlight-input",
                                 placeholder: "\u641C\u7D22 QQ\u97F3\u4E50\u6B4C\u624B\u6216\u4E13\u8F91\uFF08\u56DE\u8F66\u76F4\u8FBE\uFF09\u2026"
@@ -23122,289 +26381,310 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
                             ), [
                               [_vModelText, searchQuery.value]
                             ]),
-                            searchQuery.value || _unref5(state).searchResults ? (_openBlock7(), _createElementBlock7("button", {
+                            searchQuery.value || _unref6(state).searchResults ? (_openBlock9(), _createElementBlock9("button", {
                               key: 0,
                               type: "button",
                               class: "am-spotlight-clear",
                               title: "\u6E05\u9664\u641C\u7D22",
                               onClick: resetExploreToHome
                             }, [
-                              _createVNode4(_unref5(X), { size: 13.5 })
-                            ])) : _createCommentVNode6("v-if", true),
-                            _createElementVNode6("button", {
+                              _createVNode4(_unref6(X), { size: 13.5 })
+                            ])) : _createCommentVNode8("v-if", true),
+                            _createElementVNode8("button", {
                               type: "submit",
                               class: "am-spotlight-submit",
                               disabled: busy.value || !searchQuery.value.trim()
-                            }, " \u641C\u7D22 ", 8, _hoisted_48)
+                            }, " \u641C\u7D22 ", 8, _hoisted_722)
                           ],
                           32
                           /* NEED_HYDRATION */
                         )
                       ]),
-                      _createCommentVNode6(" Search Results Stage "),
-                      _unref5(state).searchResults ? (_openBlock7(), _createElementBlock7("div", _hoisted_49, [
-                        _createElementVNode6("div", _hoisted_50, [
-                          _createElementVNode6(
+                      _createCommentVNode8(" Search Results Stage "),
+                      _unref6(state).searchResults ? (_openBlock9(), _createElementBlock9("div", _hoisted_732, [
+                        _createElementVNode8("div", _hoisted_742, [
+                          _createElementVNode8(
                             "span",
-                            _hoisted_51,
-                            " \u300C" + _toDisplayString5(_unref5(state).searchResults.keyword) + "\u300D\u7684\u641C\u7D22\u7ED3\u679C ",
+                            _hoisted_75,
+                            " \u300C" + _toDisplayString6(_unref6(state).searchResults.keyword) + "\u300D\u7684\u641C\u7D22\u7ED3\u679C ",
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode6("button", {
+                          _createElementVNode8("button", {
                             type: "button",
                             class: "am-text-btn",
                             onClick: resetExploreToHome
                           }, " \u8FD4\u56DE\u70ED\u95E8\u6B4C\u624B ")
                         ]),
-                        _unref5(state).searchResults.artists.length ? (_openBlock7(), _createElementBlock7("div", _hoisted_522, [
-                          _cache[72] || (_cache[72] = _createElementVNode6(
+                        _unref6(state).searchResults.artists.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_76, [
+                          _cache[105] || (_cache[105] = _createElementVNode8(
                             "div",
                             { class: "am-section-head" },
                             [
-                              _createElementVNode6("h3", { class: "am-section-title" }, "\u6B4C\u624B")
+                              _createElementVNode8("h3", { class: "am-section-title" }, "\u6B4C\u624B")
                             ],
                             -1
                             /* CACHED */
                           )),
-                          _createElementVNode6("div", _hoisted_532, [
-                            (_openBlock7(true), _createElementBlock7(
-                              _Fragment3,
+                          _createElementVNode8("div", _hoisted_77, [
+                            (_openBlock9(true), _createElementBlock9(
+                              _Fragment6,
                               null,
-                              _renderList2(_unref5(state).searchResults.artists, (ar) => {
-                                return _openBlock7(), _createElementBlock7("button", {
+                              _renderList4(_unref6(state).searchResults.artists, (ar) => {
+                                return _openBlock9(), _createElementBlock9("button", {
                                   key: ar.mid,
                                   type: "button",
                                   class: "am-artist-circle-card",
-                                  onClick: ($event) => openArtist(ar.mid, "push")
+                                  onClick: ($event) => openArtist(ar.mid, {
+                                    name: ar.name,
+                                    avatarUrl: ar.avatarUrl || buildSingerCover(ar.mid),
+                                    direction: "push"
+                                  })
                                 }, [
-                                  _createElementVNode6("img", {
+                                  _createElementVNode8("img", {
                                     src: ar.avatarUrl || buildSingerCover(ar.mid),
                                     alt: ar.name,
                                     loading: "lazy"
-                                  }, null, 8, _hoisted_55),
-                                  _createElementVNode6(
+                                  }, null, 8, _hoisted_79),
+                                  _createElementVNode8(
                                     "span",
-                                    _hoisted_56,
-                                    _toDisplayString5(ar.name),
+                                    _hoisted_80,
+                                    _toDisplayString6(ar.name),
                                     1
                                     /* TEXT */
                                   ),
-                                  ar.songCount ? (_openBlock7(), _createElementBlock7(
+                                  ar.songCount ? (_openBlock9(), _createElementBlock9(
                                     "span",
-                                    _hoisted_57,
-                                    _toDisplayString5(ar.songCount) + " \u9996\u5355\u66F2",
+                                    _hoisted_81,
+                                    _toDisplayString6(ar.songCount) + " \u9996\u5355\u66F2",
                                     1
                                     /* TEXT */
-                                  )) : _createCommentVNode6("v-if", true)
-                                ], 8, _hoisted_542);
+                                  )) : _createCommentVNode8("v-if", true)
+                                ], 8, _hoisted_78);
                               }),
                               128
                               /* KEYED_FRAGMENT */
                             ))
                           ])
-                        ])) : _createCommentVNode6("v-if", true),
-                        _unref5(state).searchResults.albums.length ? (_openBlock7(), _createElementBlock7("div", _hoisted_58, [
-                          _cache[73] || (_cache[73] = _createElementVNode6(
+                        ])) : _createCommentVNode8("v-if", true),
+                        _unref6(state).searchResults.albums.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_822, [
+                          _cache[106] || (_cache[106] = _createElementVNode8(
                             "div",
                             { class: "am-section-head" },
                             [
-                              _createElementVNode6("h3", { class: "am-section-title" }, "\u4E13\u8F91")
+                              _createElementVNode8("h3", { class: "am-section-title" }, "\u4E13\u8F91")
                             ],
                             -1
                             /* CACHED */
                           )),
-                          _createElementVNode6("div", _hoisted_59, [
-                            (_openBlock7(true), _createElementBlock7(
-                              _Fragment3,
+                          _createElementVNode8("div", _hoisted_832, [
+                            (_openBlock9(true), _createElementBlock9(
+                              _Fragment6,
                               null,
-                              _renderList2(_unref5(state).searchResults.albums, (al) => {
-                                return _openBlock7(), _createBlock4(ArtworkCard_default, {
+                              _renderList4(_unref6(state).searchResults.albums, (al) => {
+                                return _openBlock9(), _createBlock5(ArtworkCard_default, {
                                   key: al.mid,
                                   title: al.title,
                                   subtitle: [al.artistName, al.releaseDate].filter(Boolean).join(" \xB7 "),
                                   "artwork-url": al.artworkUrl,
-                                  onOpen: ($event) => openAlbum(al.mid)
-                                }, null, 8, ["title", "subtitle", "artwork-url", "onOpen"]);
+                                  "show-menu-button": "",
+                                  onOpen: ($event) => openAlbum(al.mid, {
+                                    title: al.title,
+                                    artistName: al.artistName,
+                                    artistMid: al.artistMid,
+                                    artworkUrl: al.artworkUrl,
+                                    releaseDate: al.releaseDate
+                                  }),
+                                  onContextmenu: (e) => openAlbumCardMenu(e, al)
+                                }, null, 8, ["title", "subtitle", "artwork-url", "onOpen", "onContextmenu"]);
                               }),
                               128
                               /* KEYED_FRAGMENT */
                             ))
                           ])
-                        ])) : _createCommentVNode6("v-if", true),
-                        !_unref5(state).searchResults.artists.length && !_unref5(state).searchResults.albums.length ? (_openBlock7(), _createElementBlock7("div", _hoisted_60, [
-                          _createVNode4(_unref5(Search), { size: 32 }),
-                          _cache[74] || (_cache[74] = _createElementVNode6(
+                        ])) : _createCommentVNode8("v-if", true),
+                        !_unref6(state).searchResults.artists.length && !_unref6(state).searchResults.albums.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_84, [
+                          _createVNode4(_unref6(Search), { size: 32 }),
+                          _cache[107] || (_cache[107] = _createElementVNode8(
                             "h3",
                             null,
                             "\u672A\u627E\u5230\u5339\u914D\u7684\u6B4C\u624B\u6216\u4E13\u8F91",
                             -1
                             /* CACHED */
                           )),
-                          _cache[75] || (_cache[75] = _createElementVNode6(
+                          _cache[108] || (_cache[108] = _createElementVNode8(
                             "p",
                             null,
                             "\u6362\u4E2A\u5173\u952E\u8BCD\u8BD5\u8BD5\uFF0C\u6216\u76F4\u63A5\u4ECE\u4E0B\u65B9\u70ED\u95E8\u6B4C\u624B\u6D4F\u89C8",
                             -1
                             /* CACHED */
                           ))
-                        ])) : _createCommentVNode6("v-if", true)
-                      ])) : (_openBlock7(), _createElementBlock7(
-                        _Fragment3,
+                        ])) : _createCommentVNode8("v-if", true)
+                      ])) : (_openBlock9(), _createElementBlock9(
+                        _Fragment6,
                         { key: 1 },
                         [
-                          _createCommentVNode6(" Default Discovery Stage: Now Playing Context Card + Popular Artists Gallery "),
-                          _createCommentVNode6(" Live Now Playing Context Spotlight Card "),
-                          _unref5(state).currentPlaying ? (_openBlock7(), _createElementBlock7("div", _hoisted_61, [
-                            _createElementVNode6("div", _hoisted_622, [
-                              _unref5(state).currentPlaying.artworkUrl ? (_openBlock7(), _createElementBlock7("img", {
+                          _createCommentVNode8(" Default Discovery Stage: Now Playing Context Card + Popular Artists Gallery "),
+                          _createCommentVNode8(" Live Now Playing Context Spotlight Card "),
+                          _unref6(state).currentPlaying ? (_openBlock9(), _createElementBlock9("div", _hoisted_85, [
+                            _createElementVNode8("div", _hoisted_86, [
+                              _unref6(state).currentPlaying.artworkUrl ? (_openBlock9(), _createElementBlock9("img", {
                                 key: 0,
-                                src: _unref5(state).currentPlaying.artworkUrl,
+                                src: _unref6(state).currentPlaying.artworkUrl,
                                 class: "am-nowplaying-art",
                                 alt: ""
-                              }, null, 8, _hoisted_632)) : (_openBlock7(), _createElementBlock7("div", _hoisted_64, [
-                                _createVNode4(_unref5(Disc3), { size: 22 })
+                              }, null, 8, _hoisted_87)) : (_openBlock9(), _createElementBlock9("div", _hoisted_88, [
+                                _createVNode4(_unref6(Disc3), { size: 22 })
                               ])),
-                              _createElementVNode6("div", _hoisted_65, [
-                                _cache[76] || (_cache[76] = _createElementVNode6(
+                              _createElementVNode8("div", _hoisted_89, [
+                                _cache[109] || (_cache[109] = _createElementVNode8(
                                   "div",
                                   { class: "am-nowplaying-eyebrow" },
                                   [
-                                    _createElementVNode6("span", { class: "am-eq" }, [
-                                      _createElementVNode6("span"),
-                                      _createElementVNode6("span"),
-                                      _createElementVNode6("span"),
-                                      _createElementVNode6("span")
+                                    _createElementVNode8("span", { class: "am-eq" }, [
+                                      _createElementVNode8("span"),
+                                      _createElementVNode8("span"),
+                                      _createElementVNode8("span"),
+                                      _createElementVNode8("span")
                                     ]),
-                                    _createElementVNode6("span", null, "\u6B63\u5728\u64AD\u653E\u5173\u8054")
+                                    _createElementVNode8("span", null, "\u6B63\u5728\u64AD\u653E\u5173\u8054")
                                   ],
                                   -1
                                   /* CACHED */
                                 )),
-                                _createElementVNode6(
+                                _createElementVNode8(
                                   "div",
-                                  _hoisted_66,
-                                  _toDisplayString5(_unref5(state).currentPlaying.title),
+                                  _hoisted_90,
+                                  _toDisplayString6(_unref6(state).currentPlaying.title),
                                   1
                                   /* TEXT */
                                 ),
-                                _createElementVNode6("div", _hoisted_67, [
+                                _createElementVNode8("div", _hoisted_91, [
                                   _createTextVNode(
-                                    _toDisplayString5(_unref5(state).currentPlaying.artistName || "\u672A\u77E5\u6B4C\u624B") + " ",
+                                    _toDisplayString6(_unref6(state).currentPlaying.artistName || "\u672A\u77E5\u6B4C\u624B") + " ",
                                     1
                                     /* TEXT */
                                   ),
-                                  _unref5(state).currentPlaying.albumTitle ? (_openBlock7(), _createElementBlock7(
-                                    _Fragment3,
+                                  _unref6(state).currentPlaying.albumTitle ? (_openBlock9(), _createElementBlock9(
+                                    _Fragment6,
                                     { key: 0 },
                                     [
                                       _createTextVNode(
-                                        " \xB7 \u300A" + _toDisplayString5(_unref5(state).currentPlaying.albumTitle) + "\u300B ",
+                                        " \xB7 \u300A" + _toDisplayString6(_unref6(state).currentPlaying.albumTitle) + "\u300B ",
                                         1
                                         /* TEXT */
                                       )
                                     ],
                                     64
                                     /* STABLE_FRAGMENT */
-                                  )) : _createCommentVNode6("v-if", true)
+                                  )) : _createCommentVNode8("v-if", true)
                                 ])
                               ])
                             ]),
-                            _createElementVNode6("div", _hoisted_68, [
-                              _unref5(state).currentPlaying.artistMid || _unref5(state).currentPlaying.artistName ? (_openBlock7(), _createBlock4(UiButton_default, {
+                            _createElementVNode8("div", _hoisted_922, [
+                              _unref6(state).currentPlaying.artistMid || _unref6(state).currentPlaying.artistName ? (_openBlock9(), _createBlock5(UiButton_default, {
                                 key: 0,
                                 variant: "secondary",
                                 size: "sm",
                                 pill: "",
-                                onClick: _cache[23] || (_cache[23] = ($event) => openArtist(
-                                  _unref5(state).currentPlaying.artistMid || _unref5(state).currentPlaying.artistName.split("/")[0],
-                                  "push"
+                                onClick: _cache[37] || (_cache[37] = ($event) => openArtist(
+                                  _unref6(state).currentPlaying.artistMid || _unref6(state).currentPlaying.artistName.split("/")[0],
+                                  { name: _unref6(state).currentPlaying.artistName, direction: "push" }
                                 ))
                               }, {
-                                default: _withCtx2(() => [
-                                  _cache[77] || (_cache[77] = _createElementVNode6(
+                                default: _withCtx3(() => [
+                                  _cache[110] || (_cache[110] = _createElementVNode8(
                                     "span",
                                     null,
                                     "\u6B4C\u624B\u4E3B\u9875",
                                     -1
                                     /* CACHED */
                                   )),
-                                  _createVNode4(_unref5(ChevronRight), { size: 13.5 })
+                                  _createVNode4(_unref6(ChevronRight), { size: 13.5 })
                                 ]),
                                 _: 1
                                 /* STABLE */
-                              })) : _createCommentVNode6("v-if", true),
-                              _unref5(state).currentPlaying.albumMid ? (_openBlock7(), _createBlock4(UiButton_default, {
+                              })) : _createCommentVNode8("v-if", true),
+                              _unref6(state).currentPlaying.albumMid ? (_openBlock9(), _createBlock5(UiButton_default, {
                                 key: 1,
                                 variant: "outline",
                                 size: "sm",
                                 pill: "",
-                                onClick: _cache[24] || (_cache[24] = ($event) => openAlbum(_unref5(state).currentPlaying.albumMid))
+                                onClick: _cache[38] || (_cache[38] = ($event) => openAlbum(_unref6(state).currentPlaying.albumMid, {
+                                  title: _unref6(state).currentPlaying.albumTitle,
+                                  artistName: _unref6(state).currentPlaying.artistName,
+                                  artistMid: _unref6(state).currentPlaying.artistMid,
+                                  artworkUrl: _unref6(state).currentPlaying.artworkUrl
+                                }))
                               }, {
-                                default: _withCtx2(() => [
-                                  _cache[78] || (_cache[78] = _createElementVNode6(
+                                default: _withCtx3(() => [
+                                  _cache[111] || (_cache[111] = _createElementVNode8(
                                     "span",
                                     null,
                                     "\u6240\u5C5E\u4E13\u8F91",
                                     -1
                                     /* CACHED */
                                   )),
-                                  _createVNode4(_unref5(ChevronRight), { size: 13.5 })
+                                  _createVNode4(_unref6(ChevronRight), { size: 13.5 })
                                 ]),
                                 _: 1
                                 /* STABLE */
-                              })) : _createCommentVNode6("v-if", true)
+                              })) : _createCommentVNode8("v-if", true)
                             ])
-                          ])) : _createCommentVNode6("v-if", true),
-                          _createCommentVNode6(" Curated Popular Artists Gallery "),
-                          _createElementVNode6(
+                          ])) : _createCommentVNode8("v-if", true),
+                          _createCommentVNode8(" Curated Popular Artists Gallery "),
+                          _createElementVNode8(
                             "div",
                             {
                               class: "am-section",
-                              style: _normalizeStyle3({ marginTop: _unref5(state).currentPlaying ? "26px" : "18px" })
+                              style: _normalizeStyle5({ marginTop: _unref6(state).currentPlaying ? "26px" : "18px" })
                             },
                             [
-                              _cache[79] || (_cache[79] = _createElementVNode6(
+                              _cache[112] || (_cache[112] = _createElementVNode8(
                                 "div",
                                 { class: "am-section-head" },
                                 [
-                                  _createElementVNode6("h3", { class: "am-section-title" }, "\u70ED\u95E8\u6B4C\u624B"),
-                                  _createElementVNode6("span", { class: "am-section-sub" }, "\u70B9\u51FB\u4EFB\u4E00\u6B4C\u624B\u6D4F\u89C8\u4EE3\u8868\u5355\u66F2\u4E0E\u5B8C\u6574\u4E13\u8F91")
+                                  _createElementVNode8("h3", { class: "am-section-title" }, "\u70ED\u95E8\u6B4C\u624B"),
+                                  _createElementVNode8("span", { class: "am-section-sub" }, "\u70B9\u51FB\u4EFB\u4E00\u6B4C\u624B\u6D4F\u89C8\u4EE3\u8868\u5355\u66F2\u4E0E\u5B8C\u6574\u4E13\u8F91")
                                 ],
                                 -1
                                 /* CACHED */
                               )),
-                              _createElementVNode6("div", _hoisted_69, [
-                                (_openBlock7(), _createElementBlock7(
-                                  _Fragment3,
+                              _createElementVNode8("div", _hoisted_932, [
+                                (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
                                   null,
-                                  _renderList2(CURATED_ARTISTS, (ar) => {
-                                    return _createElementVNode6("button", {
+                                  _renderList4(CURATED_ARTISTS, (ar) => {
+                                    return _createElementVNode8("button", {
                                       key: ar.mid,
                                       type: "button",
                                       class: "am-artist-circle-card",
-                                      onClick: ($event) => openArtist(ar.mid, "push")
+                                      onClick: ($event) => openArtist(ar.mid, {
+                                        name: ar.name,
+                                        avatarUrl: buildSingerCover(ar.mid),
+                                        direction: "push"
+                                      })
                                     }, [
-                                      _createElementVNode6("img", {
+                                      _createElementVNode8("img", {
                                         src: buildSingerCover(ar.mid),
                                         alt: ar.name,
                                         loading: "lazy"
-                                      }, null, 8, _hoisted_71),
-                                      _createElementVNode6(
+                                      }, null, 8, _hoisted_95),
+                                      _createElementVNode8(
                                         "span",
-                                        _hoisted_722,
-                                        _toDisplayString5(ar.name),
+                                        _hoisted_96,
+                                        _toDisplayString6(ar.name),
                                         1
                                         /* TEXT */
                                       ),
-                                      _createElementVNode6(
+                                      _createElementVNode8(
                                         "span",
-                                        _hoisted_73,
-                                        _toDisplayString5(ar.tag),
+                                        _hoisted_97,
+                                        _toDisplayString6(ar.tag),
                                         1
                                         /* TEXT */
                                       )
-                                    ], 8, _hoisted_70);
+                                    ], 8, _hoisted_94);
                                   }),
                                   64
                                   /* STABLE_FRAGMENT */
@@ -23423,705 +26703,845 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
                   _: 1
                   /* STABLE */
                 }, 8, ["name"])
-              ])) : currentTab.value === "report" ? (_openBlock7(), _createElementBlock7("section", _hoisted_74, [
-                _createCommentVNode6(" Live Scrobble Sync Strip "),
-                _createElementVNode6("div", _hoisted_75, [
-                  _createElementVNode6("div", _hoisted_76, [
-                    _createElementVNode6(
-                      "span",
-                      {
-                        class: _normalizeClass5(["am-scrobble-dot", { active: _unref5(state).settings?.syncListeningHistory ?? true }])
-                      },
-                      null,
-                      2
-                      /* CLASS */
-                    ),
-                    _createElementVNode6("div", _hoisted_77, [
-                      _createElementVNode6(
-                        "div",
-                        _hoisted_78,
-                        _toDisplayString5(_unref5(state).settings?.syncListeningHistory ?? true ? "\u542C\u6B4C\u8BB0\u5F55\u4E0E\u65F6\u957F\u5B9E\u65F6\u56DE\u4F20\u5DF2\u5F00\u542F" : "\u542C\u6B4C\u8BB0\u5F55\u4E0E\u65F6\u957F\u56DE\u4F20\u5DF2\u6682\u505C"),
-                        1
-                        /* TEXT */
-                      ),
-                      _createElementVNode6("div", _hoisted_79, [
-                        _unref5(state).scrobbleStatus?.lastError ? (_openBlock7(), _createElementBlock7(
-                          _Fragment3,
-                          { key: 0 },
-                          [
-                            _createTextVNode(
-                              " \u6700\u8FD1\u4E00\u6B21\u4E0A\u62A5\u63D0\u793A\uFF1A" + _toDisplayString5(_unref5(state).scrobbleStatus.lastError) + "\uFF08\u70B9\u51FB\u53F3\u4FA7\u300C\u5237\u65B0\u300D\u91CD\u8BD5\uFF09 ",
-                              1
-                              /* TEXT */
-                            )
-                          ],
-                          64
-                          /* STABLE_FRAGMENT */
-                        )) : _unref5(state).scrobbleStatus?.sessionReportedCount ? (_openBlock7(), _createElementBlock7(
-                          _Fragment3,
-                          { key: 1 },
-                          [
-                            _createTextVNode(
-                              " \u672C\u6B21\u5DF2\u5411 QQ\u97F3\u4E50\u4E91\u7AEF\u540C\u6B65 " + _toDisplayString5(_unref5(state).scrobbleStatus.sessionReportedCount) + " \u9996\uFF08\u7D2F\u8BA1 " + _toDisplayString5(formatDurationSeconds(_unref5(state).scrobbleStatus.sessionReportedSeconds)) + "\uFF09 ",
-                              1
-                              /* TEXT */
-                            ),
-                            _unref5(state).scrobbleStatus.lastTrackTitle ? (_openBlock7(), _createElementBlock7(
-                              _Fragment3,
-                              { key: 0 },
-                              [
-                                _createTextVNode(
-                                  " \xB7 \u6700\u8FD1\u300C" + _toDisplayString5(_unref5(state).scrobbleStatus.lastTrackTitle) + "\u300D ",
-                                  1
-                                  /* TEXT */
-                                )
-                              ],
-                              64
-                              /* STABLE_FRAGMENT */
-                            )) : _createCommentVNode6("v-if", true)
-                          ],
-                          64
-                          /* STABLE_FRAGMENT */
-                        )) : (_openBlock7(), _createElementBlock7(
-                          _Fragment3,
-                          { key: 2 },
-                          [
-                            _createTextVNode(" \u64AD\u653E\u3001\u6682\u505C\u6216\u5207\u6B4C\u65F6\u81EA\u52A8\u5411 QQ\u97F3\u4E50\u4E91\u7AEF\u540C\u6B65\u542C\u6B4C\u72B6\u6001\u4E0E\u6709\u6548\u65F6\u957F\uFF08\u5B9E\u65F6\u8BA1\u5165\u4ECA\u65E5\u65F6\u957F\u4E0E\u97F3\u529B\u503C\uFF0C\u753B\u50CF\u8D8B\u52BF\u6309\u65E5\u6C47\u603B\uFF09 ")
-                          ],
-                          64
-                          /* STABLE_FRAGMENT */
-                        ))
-                      ])
-                    ])
-                  ]),
-                  _createElementVNode6("div", _hoisted_80, [
-                    _createVNode4(UiSwitch_default, {
-                      "model-value": _unref5(state).settings?.syncListeningHistory ?? true,
-                      onChange: _cache[25] || (_cache[25] = (v) => toggleSetting({ syncListeningHistory: v }))
-                    }, null, 8, ["model-value"]),
-                    _unref5(state).signedIn ? (_openBlock7(), _createBlock4(UiButton_default, {
-                      key: 0,
-                      variant: "outline",
-                      size: "sm",
-                      pill: "",
-                      loading: reportRefreshing.value,
-                      onClick: _cache[26] || (_cache[26] = ($event) => ensureReportLoaded(true))
-                    }, {
-                      default: _withCtx2(() => [
-                        _createVNode4(_unref5(RefreshCw), { size: 13 }),
-                        _cache[80] || (_cache[80] = _createElementVNode6(
-                          "span",
+              ])) : currentTab.value === "report" ? (_openBlock9(), _createElementBlock9("section", _hoisted_98, [
+                _createVNode4(_Transition3, {
+                  name: reportTransitionName.value,
+                  mode: "out-in",
+                  onBeforeEnter: applyPendingScroll,
+                  onAfterEnter: confirmPendingScroll
+                }, {
+                  default: _withCtx3(() => [
+                    activeProfileView.value ? (_openBlock9(), _createElementBlock9("div", {
+                      key: `profile:${activeProfileView.value.cardId}`,
+                      class: "am-detail-page"
+                    }, [
+                      _createElementVNode8("nav", _hoisted_99, [
+                        _createElementVNode8("button", {
+                          type: "button",
+                          class: "am-back-pill",
+                          onClick: closeProfileCardDetail
+                        }, [
+                          _createVNode4(_unref6(ArrowLeft), { size: 14.5 }),
+                          _cache[113] || (_cache[113] = _createElementVNode8(
+                            "span",
+                            null,
+                            "\u542C\u6B4C\u62A5\u544A",
+                            -1
+                            /* CACHED */
+                          ))
+                        ])
+                      ]),
+                      _createElementVNode8("div", _hoisted_100, [
+                        activeProfileView.value.coverUrl ? (_openBlock9(), _createElementBlock9(
+                          "div",
+                          {
+                            key: 0,
+                            class: "am-editorial-glow",
+                            style: _normalizeStyle5({ backgroundImage: `url(${activeProfileView.value.coverUrl})` })
+                          },
                           null,
-                          "\u5237\u65B0",
+                          4
+                          /* STYLE */
+                        )) : _createCommentVNode8("v-if", true),
+                        activeProfileView.value.coverUrl ? (_openBlock9(), _createElementBlock9("img", {
+                          key: 1,
+                          src: activeProfileView.value.coverUrl,
+                          class: "am-editorial-art album",
+                          alt: ""
+                        }, null, 8, _hoisted_101)) : (_openBlock9(), _createElementBlock9("div", _hoisted_1022, [
+                          _createVNode4(_unref6(Sparkles), { size: 36 })
+                        ])),
+                        _createElementVNode8("div", _hoisted_103, [
+                          _cache[115] || (_cache[115] = _createElementVNode8(
+                            "span",
+                            { class: "am-editorial-eyebrow" },
+                            "ARCHIVE \xB7 \u4E13\u5C5E\u542C\u6B4C\u6863\u6848",
+                            -1
+                            /* CACHED */
+                          )),
+                          _createElementVNode8(
+                            "h1",
+                            _hoisted_104,
+                            _toDisplayString6(activeProfileView.value.title),
+                            1
+                            /* TEXT */
+                          ),
+                          _createElementVNode8("div", _hoisted_105, [
+                            activeProfileView.value.subtitle ? (_openBlock9(), _createElementBlock9(
+                              "span",
+                              _hoisted_106,
+                              _toDisplayString6(activeProfileView.value.subtitle),
+                              1
+                              /* TEXT */
+                            )) : _createCommentVNode8("v-if", true),
+                            _createElementVNode8("span", null, [
+                              activeProfileView.value.subtitle ? (_openBlock9(), _createElementBlock9(
+                                _Fragment6,
+                                { key: 0 },
+                                [
+                                  _createTextVNode("\xB7 ")
+                                ],
+                                64
+                                /* STABLE_FRAGMENT */
+                              )) : _createCommentVNode8("v-if", true),
+                              _createTextVNode(
+                                " " + _toDisplayString6(activeProfileView.value.loading && !activeProfileView.value.tracks.length ? "\u6B63\u5728\u8BFB\u53D6\u699C\u5355\u66F2\u76EE\u2026" : `${activeProfileView.value.tracks.length} \u9996\u6B4C\u66F2`),
+                                1
+                                /* TEXT */
+                              )
+                            ])
+                          ]),
+                          _createElementVNode8("div", _hoisted_107, [
+                            _createVNode4(UiButton_default, {
+                              variant: "primary",
+                              size: "md",
+                              pill: "",
+                              disabled: !activeProfileView.value.tracks.length,
+                              onClick: _cache[39] || (_cache[39] = ($event) => playTrackFromList(activeProfileView.value.tracks))
+                            }, {
+                              default: _withCtx3(() => [
+                                _createVNode4(_unref6(Play), {
+                                  size: 14,
+                                  fill: "currentColor"
+                                }),
+                                _cache[114] || (_cache[114] = _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u64AD\u653E\u5168\u90E8",
+                                  -1
+                                  /* CACHED */
+                                ))
+                              ]),
+                              _: 1
+                              /* STABLE */
+                            }, 8, ["disabled"])
+                          ])
+                        ])
+                      ]),
+                      activeProfileView.value.loading && !activeProfileView.value.tracks.length ? (_openBlock9(), _createBlock5(TrackListSkeleton_default, {
+                        key: 0,
+                        count: 8
+                      })) : activeProfileView.value.error && !activeProfileView.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_108, [
+                        _createVNode4(_unref6(Sparkles), { size: 32 }),
+                        _cache[117] || (_cache[117] = _createElementVNode8(
+                          "h3",
+                          null,
+                          "\u8BFB\u53D6\u6863\u6848\u66F2\u76EE\u5931\u8D25",
                           -1
                           /* CACHED */
-                        ))
-                      ]),
-                      _: 1
-                      /* STABLE */
-                    }, 8, ["loading"])) : _createCommentVNode6("v-if", true)
-                  ])
-                ]),
-                _createCommentVNode6(" Not Signed In Empty State "),
-                !_unref5(state).signedIn ? (_openBlock7(), _createElementBlock7("div", _hoisted_81, [
-                  _createElementVNode6("div", _hoisted_822, [
-                    _createVNode4(_unref5(ChartColumn), { size: 24 })
-                  ]),
-                  _cache[81] || (_cache[81] = _createElementVNode6(
-                    "div",
-                    { class: "am-empty-title" },
-                    "\u767B\u5F55 QQ\u97F3\u4E50\u67E5\u770B\u542C\u6B4C\u62A5\u544A\u4E0E\u65F6\u957F",
-                    -1
-                    /* CACHED */
-                  )),
-                  _cache[82] || (_cache[82] = _createElementVNode6(
-                    "div",
-                    { class: "am-empty-desc" },
-                    " \u8BF7\u4ECE\u6F9C\u97F3\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u767B\u5F55 QQ\u97F3\u4E50\u8D26\u53F7\uFF0C\u5373\u53EF\u5B9E\u65F6\u540C\u6B65\u542C\u6B4C\u65F6\u957F\u3001\u6D4F\u89C8\u97F3\u529B\u503C\u4E0E\u4E13\u5C5E\u542C\u6B4C\u62A5\u544A\u3002 ",
-                    -1
-                    /* CACHED */
-                  ))
-                ])) : (_openBlock7(), _createElementBlock7(
-                  _Fragment3,
-                  { key: 1 },
-                  [
-                    _createCommentVNode6(" Apple Music Replay 3-Card Bento Metrics "),
-                    _createElementVNode6("div", _hoisted_83, [
-                      _createElementVNode6("div", _hoisted_84, [
-                        _createElementVNode6("div", _hoisted_85, [
-                          _createVNode4(_unref5(Clock3), { size: 15 }),
-                          _cache[83] || (_cache[83] = _createElementVNode6(
-                            "span",
-                            null,
-                            "\u4ECA\u65E5\u6709\u6548\u542C\u6B4C",
-                            -1
-                            /* CACHED */
-                          ))
-                        ]),
-                        _createElementVNode6(
-                          "div",
-                          _hoisted_86,
-                          _toDisplayString5(todayListenDisplay.value),
-                          1
-                          /* TEXT */
-                        ),
-                        _createElementVNode6("div", _hoisted_87, [
-                          _unref5(state).listeningReport?.totalDays ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 0 },
-                            [
-                              _createTextVNode(
-                                " \u7D2F\u8BA1\u6D3B\u8DC3 " + _toDisplayString5(_unref5(state).listeningReport.totalDays) + " \u5929 \xB7 \u8FDE\u7EED " + _toDisplayString5(_unref5(state).listeningReport.consecutiveDays) + " \u5929 ",
-                                1
-                                /* TEXT */
-                              ),
-                              lastReportDaySummary.value ? (_openBlock7(), _createElementBlock7(
-                                _Fragment3,
-                                { key: 0 },
-                                [
-                                  _createTextVNode(
-                                    " \xB7 " + _toDisplayString5(lastReportDaySummary.value),
-                                    1
-                                    /* TEXT */
-                                  )
-                                ],
-                                64
-                                /* STABLE_FRAGMENT */
-                              )) : _createCommentVNode6("v-if", true)
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : lastReportDaySummary.value ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 1 },
-                            [
-                              _createTextVNode(
-                                _toDisplayString5(lastReportDaySummary.value),
-                                1
-                                /* TEXT */
-                              )
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : _unref5(state).listeningReport?.overviewListenCount ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 2 },
-                            [
-                              _createTextVNode(
-                                " \u8FD1\u671F\u7D2F\u8BA1\u8046\u542C " + _toDisplayString5(_unref5(state).listeningReport.overviewListenCount) + " \u9996 ",
-                                1
-                                /* TEXT */
-                              )
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 3 },
-                            [
-                              _createTextVNode("\u5728\u6F9C\u97F3\u542C\u6B4C\u5C06\u81EA\u52A8\u8BA1\u5165\u4ECA\u65E5\u65F6\u957F")
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          ))
-                        ])
-                      ]),
-                      _createElementVNode6("div", _hoisted_88, [
-                        _createElementVNode6("div", _hoisted_89, [
-                          _createVNode4(_unref5(Activity), { size: 15 }),
-                          _cache[84] || (_cache[84] = _createElementVNode6(
-                            "span",
-                            null,
-                            "\u97F3\u529B\u503C\u4E0E\u6D3B\u8DC3\u5EA6",
-                            -1
-                            /* CACHED */
-                          ))
-                        ]),
-                        _createElementVNode6(
-                          "div",
-                          _hoisted_90,
-                          _toDisplayString5(_unref5(state).listeningReport?.levelName || "\u97F3\u529B\u6210\u957F\u4E2D"),
-                          1
-                          /* TEXT */
-                        ),
-                        _createElementVNode6("div", _hoisted_91, [
-                          _unref5(state).listeningReport?.levelValue ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 0 },
-                            [
-                              _createTextVNode(
-                                " \u97F3\u529B " + _toDisplayString5(_unref5(state).listeningReport.levelValue) + " ",
-                                1
-                                /* TEXT */
-                              ),
-                              _unref5(state).listeningReport?.nextLevelValue ? (_openBlock7(), _createElementBlock7(
-                                _Fragment3,
-                                { key: 0 },
-                                [
-                                  _createTextVNode(
-                                    " / " + _toDisplayString5(_unref5(state).listeningReport.nextLevelValue),
-                                    1
-                                    /* TEXT */
-                                  )
-                                ],
-                                64
-                                /* STABLE_FRAGMENT */
-                              )) : _createCommentVNode6("v-if", true)
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : _createCommentVNode6("v-if", true),
-                          _unref5(state).listeningReport?.medalCount ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 1 },
-                            [
-                              _createTextVNode(
-                                " \xB7 " + _toDisplayString5(_unref5(state).listeningReport.medalCount) + " \u679A\u52CB\u7AE0 ",
-                                1
-                                /* TEXT */
-                              )
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : _unref5(state).listeningReport?.activeHour !== void 0 ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 2 },
-                            [
-                              _createTextVNode(
-                                " \xB7 \u5E38\u5728 " + _toDisplayString5(_unref5(state).listeningReport.activeHour) + ":00 \u8046\u542C ",
-                                1
-                                /* TEXT */
-                              )
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : !_unref5(state).listeningReport?.levelValue ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 3 },
-                            [
-                              _createTextVNode(" \u6301\u7EED\u542C\u6B4C\u89E3\u9501\u97F3\u529B\u7B49\u7EA7\u4E0E\u52CB\u7AE0 ")
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : _createCommentVNode6("v-if", true)
-                        ])
-                      ]),
-                      _createElementVNode6("div", _hoisted_922, [
-                        _createElementVNode6("div", _hoisted_93, [
-                          _createVNode4(_unref5(Sparkles), { size: 15 }),
-                          _cache[85] || (_cache[85] = _createElementVNode6(
-                            "span",
-                            null,
-                            "\u542C\u6B4C\u62A5\u544A\u753B\u50CF",
-                            -1
-                            /* CACHED */
-                          ))
-                        ]),
-                        _createElementVNode6(
-                          "div",
-                          _hoisted_94,
-                          _toDisplayString5(_unref5(state).listeningReport?.personaName || (_unref5(state).listeningReport?.musicAge ? `${_unref5(state).listeningReport.musicAge} \u5C81` : _unref5(state).listeningReport?.topArtistName || "\u4E13\u5C5E\u753B\u50CF")),
-                          1
-                          /* TEXT */
-                        ),
-                        _createElementVNode6("div", _hoisted_95, [
-                          _unref5(state).listeningReport?.musicAge ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 0 },
-                            [
-                              _createTextVNode(
-                                " \u97F3\u4E50\u5E74\u9F84 " + _toDisplayString5(_unref5(state).listeningReport.musicAge) + " \u5C81 ",
-                                1
-                                /* TEXT */
-                              )
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : _createCommentVNode6("v-if", true),
-                          _unref5(state).listeningReport?.tasteScore ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 1 },
-                            [
-                              _createTextVNode(
-                                " \xB7 \u591A\u6837\u6027 " + _toDisplayString5(_unref5(state).listeningReport.tasteScore) + " \u5206 ",
-                                1
-                                /* TEXT */
-                              )
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : _unref5(state).listeningReport?.musicMood ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 2 },
-                            [
-                              _createTextVNode(
-                                " \xB7 " + _toDisplayString5(_unref5(state).listeningReport.musicMood),
-                                1
-                                /* TEXT */
-                              )
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : _unref5(state).listeningReport?.topArtistName ? (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 3 },
-                            [
-                              _createTextVNode(
-                                " \xB7 \u504F\u7231 " + _toDisplayString5(_unref5(state).listeningReport.topArtistName),
-                                1
-                                /* TEXT */
-                              )
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          )) : (_openBlock7(), _createElementBlock7(
-                            _Fragment3,
-                            { key: 4 },
-                            [
-                              _createTextVNode("\u7531 QQ\u97F3\u4E50\u5B98\u65B9\u542C\u6B4C\u62A5\u544A\u5B9E\u65F6\u751F\u6210")
-                            ],
-                            64
-                            /* STABLE_FRAGMENT */
-                          ))
-                        ])
-                      ])
-                    ]),
-                    _createCommentVNode6(" Compact Listening Trend Bar Chart "),
-                    activeChartBars.value.length > 1 ? (_openBlock7(), _createElementBlock7("div", _hoisted_96, [
-                      _createElementVNode6("div", _hoisted_97, [
-                        _createElementVNode6(
-                          "span",
-                          _hoisted_98,
-                          _toDisplayString5(_unref5(state).listeningReport?.durationChart?.length ? "\u8FD1\u671F\u6BCF\u65E5\u542C\u6B4C\u65F6\u957F\u8D8B\u52BF" : "\u6708\u5EA6\u542C\u6B4C\u6570\u91CF\u8D8B\u52BF"),
-                          1
-                          /* TEXT */
-                        ),
-                        _createElementVNode6(
-                          "span",
-                          _hoisted_99,
-                          " \u5355\u4F4D\uFF1A" + _toDisplayString5(activeChartBars.value[0]?.unit),
-                          1
-                          /* TEXT */
-                        )
-                      ]),
-                      _createElementVNode6("div", _hoisted_100, [
-                        (_openBlock7(true), _createElementBlock7(
-                          _Fragment3,
+                        )),
+                        _createElementVNode8(
+                          "p",
                           null,
-                          _renderList2(activeChartBars.value, (bar) => {
-                            return _openBlock7(), _createElementBlock7("div", {
-                              key: bar.label,
-                              class: "am-replay-bar-col",
-                              title: bar.seconds ? `${bar.label}: ${formatDurationSeconds(bar.seconds)} (${bar.value} ${bar.unit})` : `${bar.label}: ${bar.value} ${bar.unit}`
-                            }, [
-                              _createElementVNode6(
-                                "span",
-                                _hoisted_1022,
-                                _toDisplayString5(bar.value),
-                                1
-                                /* TEXT */
-                              ),
-                              _createElementVNode6("div", _hoisted_103, [
-                                _createElementVNode6(
-                                  "div",
-                                  {
-                                    class: "am-replay-bar-fill",
-                                    style: _normalizeStyle3({
-                                      height: `${Math.max(10, Math.round(bar.value / maxChartBarValue.value * 100))}%`
-                                    })
-                                  },
-                                  null,
-                                  4
-                                  /* STYLE */
-                                )
-                              ]),
-                              _createElementVNode6(
-                                "span",
-                                _hoisted_104,
-                                _toDisplayString5(bar.label),
-                                1
-                                /* TEXT */
-                              )
-                            ], 8, _hoisted_101);
-                          }),
-                          128
-                          /* KEYED_FRAGMENT */
-                        ))
-                      ])
-                    ])) : _createCommentVNode6("v-if", true),
-                    _createCommentVNode6(" Official Expandable Listening Archive Cards (if upstream provides them) "),
-                    _unref5(state).listeningReport?.profileCards?.length && !_unref5(state).listeningReport?.activeProfileDetail ? (_openBlock7(), _createElementBlock7("div", _hoisted_105, [
-                      _cache[86] || (_cache[86] = _createElementVNode6(
-                        "div",
-                        { class: "am-section-head" },
-                        [
-                          _createElementVNode6("h3", { class: "am-section-title" }, "\u4E13\u5C5E\u542C\u6B4C\u6863\u6848"),
-                          _createElementVNode6("span", { class: "am-section-sub" }, "\u70B9\u51FB\u67E5\u770B\u5B8C\u6574\u699C\u5355\u66F2\u76EE")
-                        ],
-                        -1
-                        /* CACHED */
-                      )),
-                      _createElementVNode6("div", _hoisted_106, [
-                        (_openBlock7(true), _createElementBlock7(
-                          _Fragment3,
-                          null,
-                          _renderList2(_unref5(state).listeningReport.profileCards, (card) => {
-                            return _openBlock7(), _createElementBlock7("button", {
-                              key: card.id,
-                              type: "button",
-                              class: "am-profile-archive-card",
-                              onClick: ($event) => handleOpenProfileCard(card.id)
-                            }, [
-                              card.coverUrl ? (_openBlock7(), _createElementBlock7("img", {
-                                key: 0,
-                                src: card.coverUrl,
-                                class: "am-profile-archive-cover",
-                                alt: "",
-                                loading: "lazy"
-                              }, null, 8, _hoisted_108)) : (_openBlock7(), _createElementBlock7("div", _hoisted_109, [
-                                _createVNode4(_unref5(Disc3), { size: 20 })
-                              ])),
-                              _createElementVNode6("div", _hoisted_110, [
-                                _createElementVNode6(
-                                  "div",
-                                  _hoisted_111,
-                                  _toDisplayString5(card.title),
-                                  1
-                                  /* TEXT */
-                                ),
-                                _createElementVNode6(
-                                  "div",
-                                  _hoisted_1122,
-                                  _toDisplayString5(card.subtitle),
-                                  1
-                                  /* TEXT */
-                                )
-                              ]),
-                              _createVNode4(_unref5(ChevronRight), {
-                                size: 15,
-                                class: "am-profile-archive-arrow"
-                              })
-                            ], 8, _hoisted_107);
-                          }),
-                          128
-                          /* KEYED_FRAGMENT */
-                        ))
-                      ])
-                    ])) : _createCommentVNode6("v-if", true),
-                    _createCommentVNode6(" Active Profile Card Detail OR Cloud Footprint & Top Tracks "),
-                    _createElementVNode6("div", _hoisted_113, [
-                      _unref5(state).listeningReport?.activeProfileDetail ? (_openBlock7(), _createElementBlock7("div", _hoisted_114, [
-                        _createElementVNode6("div", _hoisted_115, [
-                          _createElementVNode6("button", {
-                            type: "button",
-                            class: "am-back-pill",
-                            onClick: handleClearProfileCard
-                          }, [
-                            _createVNode4(_unref5(ArrowLeft), { size: 14 }),
-                            _cache[87] || (_cache[87] = _createElementVNode6(
-                              "span",
-                              null,
-                              "\u8FD4\u56DE\u62A5\u544A",
-                              -1
-                              /* CACHED */
-                            ))
-                          ]),
-                          _createElementVNode6("div", null, [
-                            _createElementVNode6(
-                              "h3",
-                              _hoisted_116,
-                              _toDisplayString5(_unref5(state).listeningReport.activeProfileDetail.title),
-                              1
-                              /* TEXT */
-                            ),
-                            _unref5(state).listeningReport.activeProfileDetail.subtitle ? (_openBlock7(), _createElementBlock7(
-                              "span",
-                              _hoisted_117,
-                              _toDisplayString5(_unref5(state).listeningReport.activeProfileDetail.subtitle),
-                              1
-                              /* TEXT */
-                            )) : _createCommentVNode6("v-if", true)
-                          ])
-                        ]),
-                        activeReportTracks.value.length ? (_openBlock7(), _createBlock4(UiButton_default, {
-                          key: 0,
-                          variant: "primary",
+                          _toDisplayString6(activeProfileView.value.error),
+                          1
+                          /* TEXT */
+                        ),
+                        _createVNode4(UiButton_default, {
+                          variant: "secondary",
                           size: "sm",
                           pill: "",
-                          onClick: _cache[27] || (_cache[27] = ($event) => playTrackFromList(activeReportTracks.value))
+                          onClick: retryActiveProfileCard
                         }, {
-                          default: _withCtx2(() => [
-                            _createVNode4(_unref5(Play), {
-                              size: 13,
-                              fill: "currentColor"
-                            }),
-                            _cache[88] || (_cache[88] = _createElementVNode6(
+                          default: _withCtx3(() => [
+                            _createVNode4(_unref6(RefreshCw), { size: 13 }),
+                            _cache[116] || (_cache[116] = _createElementVNode8(
                               "span",
                               null,
-                              "\u64AD\u653E\u5168\u90E8",
+                              "\u91CD\u8BD5\u52A0\u8F7D",
                               -1
                               /* CACHED */
                             ))
                           ]),
                           _: 1
                           /* STABLE */
-                        })) : _createCommentVNode6("v-if", true)
-                      ])) : (_openBlock7(), _createElementBlock7("div", _hoisted_118, [
-                        _createVNode4(UiTabs_default, {
-                          "model-value": reportTrackSegment.value,
-                          options: reportSegmentTabs.value,
-                          size: "sm",
-                          "onUpdate:modelValue": _cache[28] || (_cache[28] = (v) => reportTrackSegment.value = v)
-                        }, null, 8, ["model-value", "options"]),
-                        activeReportTracks.value.length ? (_openBlock7(), _createBlock4(UiButton_default, {
-                          key: 0,
-                          variant: "primary",
-                          size: "sm",
-                          pill: "",
-                          onClick: _cache[29] || (_cache[29] = ($event) => playTrackFromList(activeReportTracks.value))
-                        }, {
-                          default: _withCtx2(() => [
-                            _createVNode4(_unref5(Play), {
-                              size: 13,
-                              fill: "currentColor"
-                            }),
-                            _cache[89] || (_cache[89] = _createElementVNode6(
-                              "span",
-                              null,
-                              "\u64AD\u653E\u5168\u90E8",
-                              -1
-                              /* CACHED */
-                            ))
-                          ]),
-                          _: 1
-                          /* STABLE */
-                        })) : _createCommentVNode6("v-if", true)
-                      ])),
-                      activeReportTracks.value.length ? (_openBlock7(), _createElementBlock7("div", _hoisted_119, [
-                        (_openBlock7(true), _createElementBlock7(
-                          _Fragment3,
+                        })
+                      ])) : activeProfileView.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_109, [
+                        (_openBlock9(true), _createElementBlock9(
+                          _Fragment6,
                           null,
-                          _renderList2(activeReportTracks.value, (track, idx) => {
-                            return _openBlock7(), _createBlock4(TrackRow_default, {
+                          _renderList4(activeProfileView.value.tracks, (track, idx) => {
+                            return _openBlock9(), _createBlock5(TrackRow_default, {
                               key: track.id,
                               track,
                               index: idx,
-                              onPlay: ($event) => playTrackFromList(activeReportTracks.value, track),
-                              onOpenArtist: _cache[30] || (_cache[30] = (mid) => openArtist(mid, "push")),
-                              onOpenAlbum: _cache[31] || (_cache[31] = (mid) => openAlbum(mid))
-                            }, null, 8, ["track", "index", "onPlay"]);
+                              onPlay: _cache[40] || (_cache[40] = (t) => playTrackFromList(activeProfileView.value.tracks, t)),
+                              onOpenArtist: _cache[41] || (_cache[41] = (mid, name) => openArtist(mid, { name })),
+                              onOpenAlbum: _cache[42] || (_cache[42] = (mid, title, artworkUrl, artist) => openAlbum(mid, { title, artworkUrl, artistName: artist })),
+                              onContextmenu: _cache[43] || (_cache[43] = (e, t) => openTrackMenu(e, t, activeProfileView.value.tracks))
+                            }, null, 8, ["track", "index"]);
                           }),
                           128
                           /* KEYED_FRAGMENT */
                         ))
-                      ])) : (_openBlock7(), _createElementBlock7(
-                        "div",
-                        _hoisted_120,
-                        _toDisplayString5(reportRefreshing.value ? "\u6B63\u5728\u4ECE QQ\u97F3\u4E50\u540C\u6B65\u542C\u6B4C\u62A5\u544A\u4E0E\u4E91\u7AEF\u64AD\u653E\u8DB3\u8FF9\u2026" : "\u6682\u65E0\u4E91\u7AEF\u542C\u6B4C\u8BB0\u5F55\uFF0C\u64AD\u653E\u4EFB\u610F QQ\u97F3\u4E50\u66F2\u76EE\u540E\u5C06\u81EA\u52A8\u540C\u6B65\u5E76\u5728\u6B64\u5C55\u793A"),
-                        1
-                        /* TEXT */
+                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_110, " \u8BE5\u542C\u6B4C\u6863\u6848\u6682\u672A\u6536\u5F55\u53EF\u5C55\u793A\u7684\u66F2\u76EE "))
+                    ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_111, [
+                      _createCommentVNode8(" Live Scrobble Sync Strip "),
+                      _createElementVNode8("div", _hoisted_1122, [
+                        _createElementVNode8("div", _hoisted_113, [
+                          _createElementVNode8(
+                            "span",
+                            {
+                              class: _normalizeClass7(["am-scrobble-dot", { active: _unref6(state).settings?.syncListeningHistory ?? true }])
+                            },
+                            null,
+                            2
+                            /* CLASS */
+                          ),
+                          _createElementVNode8("div", _hoisted_114, [
+                            _createElementVNode8("div", _hoisted_115, [
+                              _createElementVNode8(
+                                "span",
+                                null,
+                                _toDisplayString6(_unref6(state).settings?.syncListeningHistory ?? true ? "\u542C\u6B4C\u8BB0\u5F55\u4E0E\u65F6\u957F\u5B9E\u65F6\u56DE\u4F20\u5DF2\u5F00\u542F" : "\u542C\u6B4C\u8BB0\u5F55\u4E0E\u65F6\u957F\u56DE\u4F20\u5DF2\u6682\u505C"),
+                                1
+                                /* TEXT */
+                              ),
+                              autoSyncActive.value ? (_openBlock9(), _createElementBlock9("span", _hoisted_116, [..._cache[118] || (_cache[118] = [
+                                _createElementVNode8(
+                                  "span",
+                                  { class: "am-sync-chip-dot" },
+                                  null,
+                                  -1
+                                  /* CACHED */
+                                ),
+                                _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u524D\u53F0\u81EA\u52A8\u540C\u6B65",
+                                  -1
+                                  /* CACHED */
+                                )
+                              ])])) : _createCommentVNode8("v-if", true)
+                            ]),
+                            _createElementVNode8("div", _hoisted_117, [
+                              _unref6(state).scrobbleStatus?.lastError ? (_openBlock9(), _createElementBlock9(
+                                _Fragment6,
+                                { key: 0 },
+                                [
+                                  _createTextVNode(
+                                    " \u6700\u8FD1\u4E00\u6B21\u4E0A\u62A5\u63D0\u793A\uFF1A" + _toDisplayString6(_unref6(state).scrobbleStatus.lastError) + "\uFF08\u70B9\u51FB\u53F3\u4FA7\u300C\u5237\u65B0\u300D\u91CD\u8BD5\uFF09 ",
+                                    1
+                                    /* TEXT */
+                                  )
+                                ],
+                                64
+                                /* STABLE_FRAGMENT */
+                              )) : _unref6(state).scrobbleStatus?.sessionReportedCount ? (_openBlock9(), _createElementBlock9(
+                                _Fragment6,
+                                { key: 1 },
+                                [
+                                  _createTextVNode(
+                                    " \u672C\u6B21\u5DF2\u5411 QQ\u97F3\u4E50\u4E91\u7AEF\u540C\u6B65 " + _toDisplayString6(_unref6(state).scrobbleStatus.sessionReportedCount) + " \u9996\uFF08\u7D2F\u8BA1 " + _toDisplayString6(formatDurationSeconds(_unref6(state).scrobbleStatus.sessionReportedSeconds)) + "\uFF09 ",
+                                    1
+                                    /* TEXT */
+                                  ),
+                                  _unref6(state).scrobbleStatus.lastTrackTitle ? (_openBlock9(), _createElementBlock9(
+                                    _Fragment6,
+                                    { key: 0 },
+                                    [
+                                      _createTextVNode(
+                                        " \xB7 \u6700\u8FD1\u300C" + _toDisplayString6(_unref6(state).scrobbleStatus.lastTrackTitle) + "\u300D ",
+                                        1
+                                        /* TEXT */
+                                      )
+                                    ],
+                                    64
+                                    /* STABLE_FRAGMENT */
+                                  )) : _createCommentVNode8("v-if", true)
+                                ],
+                                64
+                                /* STABLE_FRAGMENT */
+                              )) : (_openBlock9(), _createElementBlock9(
+                                _Fragment6,
+                                { key: 2 },
+                                [
+                                  _createTextVNode(" \u64AD\u653E\u3001\u6682\u505C\u6216\u5207\u6B4C\u65F6\u81EA\u52A8\u5411 QQ\u97F3\u4E50\u4E91\u7AEF\u540C\u6B65\u542C\u6B4C\u72B6\u6001\u4E0E\u6709\u6548\u65F6\u957F\uFF08\u9875\u9762\u5728\u524D\u53F0\u65F6\u81EA\u52A8\u9759\u9ED8\u5237\u65B0\uFF09 ")
+                                ],
+                                64
+                                /* STABLE_FRAGMENT */
+                              ))
+                            ])
+                          ])
+                        ]),
+                        _createElementVNode8("div", _hoisted_118, [
+                          _createVNode4(UiSwitch_default, {
+                            "model-value": _unref6(state).settings?.syncListeningHistory ?? true,
+                            onChange: _cache[44] || (_cache[44] = (v) => toggleSetting({ syncListeningHistory: v }))
+                          }, null, 8, ["model-value"]),
+                          _unref6(state).signedIn ? (_openBlock9(), _createBlock5(UiButton_default, {
+                            key: 0,
+                            variant: "outline",
+                            size: "sm",
+                            pill: "",
+                            loading: reportRefreshing.value,
+                            onClick: _cache[45] || (_cache[45] = ($event) => ensureReportLoaded(true))
+                          }, {
+                            default: _withCtx3(() => [
+                              _createVNode4(_unref6(RefreshCw), { size: 13 }),
+                              _cache[119] || (_cache[119] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u5237\u65B0",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          }, 8, ["loading"])) : _createCommentVNode8("v-if", true)
+                        ])
+                      ]),
+                      _createCommentVNode8(" Not Signed In Empty State "),
+                      !_unref6(state).signedIn ? (_openBlock9(), _createElementBlock9("div", _hoisted_119, [
+                        _createElementVNode8("div", _hoisted_120, [
+                          _createVNode4(_unref6(ChartColumn), { size: 24 })
+                        ]),
+                        _cache[120] || (_cache[120] = _createElementVNode8(
+                          "div",
+                          { class: "am-empty-title" },
+                          "\u767B\u5F55 QQ\u97F3\u4E50\u67E5\u770B\u542C\u6B4C\u62A5\u544A\u4E0E\u65F6\u957F",
+                          -1
+                          /* CACHED */
+                        )),
+                        _cache[121] || (_cache[121] = _createElementVNode8(
+                          "div",
+                          { class: "am-empty-desc" },
+                          " \u8BF7\u4ECE\u6F9C\u97F3\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u767B\u5F55 QQ\u97F3\u4E50\u8D26\u53F7\uFF0C\u5373\u53EF\u5B9E\u65F6\u540C\u6B65\u542C\u6B4C\u65F6\u957F\u3001\u6D4F\u89C8\u97F3\u529B\u503C\u4E0E\u4E13\u5C5E\u542C\u6B4C\u62A5\u544A\u3002 ",
+                          -1
+                          /* CACHED */
+                        ))
+                      ])) : (_openBlock9(), _createElementBlock9(
+                        _Fragment6,
+                        { key: 1 },
+                        [
+                          _createCommentVNode8(" Apple Music Replay 3-Card Bento Metrics "),
+                          _createElementVNode8("div", _hoisted_121, [
+                            _createElementVNode8("div", _hoisted_1222, [
+                              _createElementVNode8("div", _hoisted_1232, [
+                                _createVNode4(_unref6(Clock3), { size: 15 }),
+                                _cache[122] || (_cache[122] = _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u4ECA\u65E5\u6709\u6548\u542C\u6B4C",
+                                  -1
+                                  /* CACHED */
+                                ))
+                              ]),
+                              _createElementVNode8(
+                                "div",
+                                _hoisted_124,
+                                _toDisplayString6(todayListenDisplay.value),
+                                1
+                                /* TEXT */
+                              ),
+                              _createElementVNode8("div", _hoisted_125, [
+                                _unref6(state).listeningReport?.totalDays ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 0 },
+                                  [
+                                    _createTextVNode(
+                                      " \u7D2F\u8BA1\u6D3B\u8DC3 " + _toDisplayString6(_unref6(state).listeningReport.totalDays) + " \u5929 \xB7 \u8FDE\u7EED " + _toDisplayString6(_unref6(state).listeningReport.consecutiveDays) + " \u5929 ",
+                                      1
+                                      /* TEXT */
+                                    ),
+                                    lastReportDaySummary.value ? (_openBlock9(), _createElementBlock9(
+                                      _Fragment6,
+                                      { key: 0 },
+                                      [
+                                        _createTextVNode(
+                                          " \xB7 " + _toDisplayString6(lastReportDaySummary.value),
+                                          1
+                                          /* TEXT */
+                                        )
+                                      ],
+                                      64
+                                      /* STABLE_FRAGMENT */
+                                    )) : _createCommentVNode8("v-if", true)
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : lastReportDaySummary.value ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 1 },
+                                  [
+                                    _createTextVNode(
+                                      _toDisplayString6(lastReportDaySummary.value),
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : _unref6(state).listeningReport?.overviewListenCount ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 2 },
+                                  [
+                                    _createTextVNode(
+                                      " \u8FD1\u671F\u7D2F\u8BA1\u8046\u542C " + _toDisplayString6(_unref6(state).listeningReport.overviewListenCount) + " \u9996 ",
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 3 },
+                                  [
+                                    _createTextVNode("\u5728\u6F9C\u97F3\u542C\u6B4C\u5C06\u81EA\u52A8\u8BA1\u5165\u4ECA\u65E5\u65F6\u957F")
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                ))
+                              ])
+                            ]),
+                            _createElementVNode8("div", _hoisted_126, [
+                              _createElementVNode8("div", _hoisted_127, [
+                                _createVNode4(_unref6(Activity), { size: 15 }),
+                                _cache[123] || (_cache[123] = _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u97F3\u529B\u503C\u4E0E\u6D3B\u8DC3\u5EA6",
+                                  -1
+                                  /* CACHED */
+                                ))
+                              ]),
+                              _createElementVNode8(
+                                "div",
+                                _hoisted_128,
+                                _toDisplayString6(_unref6(state).listeningReport?.levelName || "\u97F3\u529B\u6210\u957F\u4E2D"),
+                                1
+                                /* TEXT */
+                              ),
+                              _createElementVNode8("div", _hoisted_129, [
+                                _unref6(state).listeningReport?.levelValue ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 0 },
+                                  [
+                                    _createTextVNode(
+                                      " \u97F3\u529B " + _toDisplayString6(_unref6(state).listeningReport.levelValue) + " ",
+                                      1
+                                      /* TEXT */
+                                    ),
+                                    _unref6(state).listeningReport?.nextLevelValue ? (_openBlock9(), _createElementBlock9(
+                                      _Fragment6,
+                                      { key: 0 },
+                                      [
+                                        _createTextVNode(
+                                          " / " + _toDisplayString6(_unref6(state).listeningReport.nextLevelValue),
+                                          1
+                                          /* TEXT */
+                                        )
+                                      ],
+                                      64
+                                      /* STABLE_FRAGMENT */
+                                    )) : _createCommentVNode8("v-if", true)
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : _createCommentVNode8("v-if", true),
+                                _unref6(state).listeningReport?.medalCount ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 1 },
+                                  [
+                                    _createTextVNode(
+                                      " \xB7 " + _toDisplayString6(_unref6(state).listeningReport.medalCount) + " \u679A\u52CB\u7AE0 ",
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : _unref6(state).listeningReport?.activeHour !== void 0 ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 2 },
+                                  [
+                                    _createTextVNode(
+                                      " \xB7 \u5E38\u5728 " + _toDisplayString6(_unref6(state).listeningReport.activeHour) + ":00 \u8046\u542C ",
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : !_unref6(state).listeningReport?.levelValue ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 3 },
+                                  [
+                                    _createTextVNode(" \u6301\u7EED\u542C\u6B4C\u89E3\u9501\u97F3\u529B\u7B49\u7EA7\u4E0E\u52CB\u7AE0 ")
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : _createCommentVNode8("v-if", true)
+                              ])
+                            ]),
+                            _createElementVNode8("div", _hoisted_130, [
+                              _createElementVNode8("div", _hoisted_131, [
+                                _createVNode4(_unref6(Sparkles), { size: 15 }),
+                                _cache[124] || (_cache[124] = _createElementVNode8(
+                                  "span",
+                                  null,
+                                  "\u542C\u6B4C\u62A5\u544A\u753B\u50CF",
+                                  -1
+                                  /* CACHED */
+                                ))
+                              ]),
+                              _createElementVNode8(
+                                "div",
+                                _hoisted_1322,
+                                _toDisplayString6(_unref6(state).listeningReport?.personaName || (_unref6(state).listeningReport?.musicAge ? `${_unref6(state).listeningReport.musicAge} \u5C81` : _unref6(state).listeningReport?.topArtistName || "\u4E13\u5C5E\u753B\u50CF")),
+                                1
+                                /* TEXT */
+                              ),
+                              _createElementVNode8("div", _hoisted_1332, [
+                                _unref6(state).listeningReport?.musicAge ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 0 },
+                                  [
+                                    _createTextVNode(
+                                      " \u97F3\u4E50\u5E74\u9F84 " + _toDisplayString6(_unref6(state).listeningReport.musicAge) + " \u5C81 ",
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : _createCommentVNode8("v-if", true),
+                                _unref6(state).listeningReport?.tasteScore ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 1 },
+                                  [
+                                    _createTextVNode(
+                                      " \xB7 \u591A\u6837\u6027 " + _toDisplayString6(_unref6(state).listeningReport.tasteScore) + " \u5206 ",
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : _unref6(state).listeningReport?.musicMood ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 2 },
+                                  [
+                                    _createTextVNode(
+                                      " \xB7 " + _toDisplayString6(_unref6(state).listeningReport.musicMood),
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : _unref6(state).listeningReport?.topArtistName ? (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 3 },
+                                  [
+                                    _createTextVNode(
+                                      " \xB7 \u504F\u7231 " + _toDisplayString6(_unref6(state).listeningReport.topArtistName),
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                )) : (_openBlock9(), _createElementBlock9(
+                                  _Fragment6,
+                                  { key: 4 },
+                                  [
+                                    _createTextVNode("\u7531 QQ\u97F3\u4E50\u5B98\u65B9\u542C\u6B4C\u62A5\u544A\u5B9E\u65F6\u751F\u6210")
+                                  ],
+                                  64
+                                  /* STABLE_FRAGMENT */
+                                ))
+                              ])
+                            ])
+                          ]),
+                          _createCommentVNode8(" Compact Listening Trend Bar Chart "),
+                          activeChartBars.value.length > 1 ? (_openBlock9(), _createElementBlock9("div", _hoisted_134, [
+                            _createElementVNode8("div", _hoisted_135, [
+                              _createElementVNode8(
+                                "span",
+                                _hoisted_136,
+                                _toDisplayString6(_unref6(state).listeningReport?.durationChart?.length ? "\u8FD1\u671F\u6BCF\u65E5\u542C\u6B4C\u65F6\u957F\u8D8B\u52BF" : "\u6708\u5EA6\u542C\u6B4C\u6570\u91CF\u8D8B\u52BF"),
+                                1
+                                /* TEXT */
+                              ),
+                              _createElementVNode8(
+                                "span",
+                                _hoisted_137,
+                                " \u5355\u4F4D\uFF1A" + _toDisplayString6(activeChartBars.value[0]?.unit),
+                                1
+                                /* TEXT */
+                              )
+                            ]),
+                            _createElementVNode8("div", _hoisted_138, [
+                              (_openBlock9(true), _createElementBlock9(
+                                _Fragment6,
+                                null,
+                                _renderList4(activeChartBars.value, (bar) => {
+                                  return _openBlock9(), _createElementBlock9("div", {
+                                    key: bar.label,
+                                    class: "am-replay-bar-col",
+                                    title: bar.seconds ? `${bar.label}: ${formatDurationSeconds(bar.seconds)} (${bar.value} ${bar.unit})` : `${bar.label}: ${bar.value} ${bar.unit}`
+                                  }, [
+                                    _createElementVNode8(
+                                      "span",
+                                      _hoisted_140,
+                                      _toDisplayString6(bar.value),
+                                      1
+                                      /* TEXT */
+                                    ),
+                                    _createElementVNode8("div", _hoisted_141, [
+                                      _createElementVNode8(
+                                        "div",
+                                        {
+                                          class: "am-replay-bar-fill",
+                                          style: _normalizeStyle5({
+                                            height: `${Math.max(10, Math.round(bar.value / maxChartBarValue.value * 100))}%`
+                                          })
+                                        },
+                                        null,
+                                        4
+                                        /* STYLE */
+                                      )
+                                    ]),
+                                    _createElementVNode8(
+                                      "span",
+                                      _hoisted_1422,
+                                      _toDisplayString6(bar.label),
+                                      1
+                                      /* TEXT */
+                                    )
+                                  ], 8, _hoisted_139);
+                                }),
+                                128
+                                /* KEYED_FRAGMENT */
+                              ))
+                            ])
+                          ])) : _createCommentVNode8("v-if", true),
+                          _createCommentVNode8(" Official Expandable Listening Archive Cards "),
+                          _unref6(state).listeningReport?.profileCards?.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_1432, [
+                            _cache[125] || (_cache[125] = _createElementVNode8(
+                              "div",
+                              { class: "am-section-head" },
+                              [
+                                _createElementVNode8("h3", { class: "am-section-title" }, "\u4E13\u5C5E\u542C\u6B4C\u6863\u6848"),
+                                _createElementVNode8("span", { class: "am-section-sub" }, "\u70B9\u51FB\u67E5\u770B\u5B8C\u6574\u699C\u5355\u66F2\u76EE")
+                              ],
+                              -1
+                              /* CACHED */
+                            )),
+                            _createElementVNode8("div", _hoisted_144, [
+                              (_openBlock9(true), _createElementBlock9(
+                                _Fragment6,
+                                null,
+                                _renderList4(_unref6(state).listeningReport.profileCards, (card) => {
+                                  return _openBlock9(), _createElementBlock9("button", {
+                                    key: card.id,
+                                    type: "button",
+                                    class: "am-profile-archive-card",
+                                    onClick: ($event) => openProfileCardOptimistic(card)
+                                  }, [
+                                    card.coverUrl ? (_openBlock9(), _createElementBlock9("img", {
+                                      key: 0,
+                                      src: card.coverUrl,
+                                      class: "am-profile-archive-cover",
+                                      alt: "",
+                                      loading: "lazy"
+                                    }, null, 8, _hoisted_146)) : (_openBlock9(), _createElementBlock9("div", _hoisted_147, [
+                                      _createVNode4(_unref6(Disc3), { size: 20 })
+                                    ])),
+                                    _createElementVNode8("div", _hoisted_148, [
+                                      _createElementVNode8(
+                                        "div",
+                                        _hoisted_149,
+                                        _toDisplayString6(card.title),
+                                        1
+                                        /* TEXT */
+                                      ),
+                                      _createElementVNode8(
+                                        "div",
+                                        _hoisted_150,
+                                        _toDisplayString6(card.subtitle),
+                                        1
+                                        /* TEXT */
+                                      )
+                                    ]),
+                                    _createVNode4(_unref6(ChevronRight), {
+                                      size: 15,
+                                      class: "am-profile-archive-arrow"
+                                    })
+                                  ], 8, _hoisted_145);
+                                }),
+                                128
+                                /* KEYED_FRAGMENT */
+                              ))
+                            ])
+                          ])) : _createCommentVNode8("v-if", true),
+                          _createCommentVNode8(" Cloud Footprint & Top Tracks "),
+                          _createElementVNode8("div", _hoisted_151, [
+                            _createElementVNode8("div", _hoisted_1522, [
+                              _createVNode4(UiTabs_default, {
+                                "model-value": reportTrackSegment.value,
+                                options: reportSegmentTabs.value,
+                                size: "sm",
+                                "onUpdate:modelValue": _cache[46] || (_cache[46] = (v) => reportTrackSegment.value = v)
+                              }, null, 8, ["model-value", "options"]),
+                              activeReportTracks.value.length ? (_openBlock9(), _createBlock5(UiButton_default, {
+                                key: 0,
+                                variant: "primary",
+                                size: "sm",
+                                pill: "",
+                                onClick: _cache[47] || (_cache[47] = ($event) => playTrackFromList(activeReportTracks.value))
+                              }, {
+                                default: _withCtx3(() => [
+                                  _createVNode4(_unref6(Play), {
+                                    size: 13,
+                                    fill: "currentColor"
+                                  }),
+                                  _cache[126] || (_cache[126] = _createElementVNode8(
+                                    "span",
+                                    null,
+                                    "\u64AD\u653E\u5168\u90E8",
+                                    -1
+                                    /* CACHED */
+                                  ))
+                                ]),
+                                _: 1
+                                /* STABLE */
+                              })) : _createCommentVNode8("v-if", true)
+                            ]),
+                            activeReportTracks.value.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_153, [
+                              (_openBlock9(true), _createElementBlock9(
+                                _Fragment6,
+                                null,
+                                _renderList4(activeReportTracks.value, (track, idx) => {
+                                  return _openBlock9(), _createBlock5(TrackRow_default, {
+                                    key: track.id,
+                                    track,
+                                    index: idx,
+                                    onPlay: _cache[48] || (_cache[48] = (t) => playTrackFromList(activeReportTracks.value, t)),
+                                    onOpenArtist: _cache[49] || (_cache[49] = (mid, name) => openArtist(mid, { name })),
+                                    onOpenAlbum: _cache[50] || (_cache[50] = (mid, title, artworkUrl, artist) => openAlbum(mid, { title, artworkUrl, artistName: artist })),
+                                    onContextmenu: _cache[51] || (_cache[51] = (e, t) => openTrackMenu(e, t, activeReportTracks.value))
+                                  }, null, 8, ["track", "index"]);
+                                }),
+                                128
+                                /* KEYED_FRAGMENT */
+                              ))
+                            ])) : (_openBlock9(), _createElementBlock9(
+                              "div",
+                              _hoisted_154,
+                              _toDisplayString6(reportRefreshing.value ? "\u6B63\u5728\u4ECE QQ\u97F3\u4E50\u540C\u6B65\u542C\u6B4C\u62A5\u544A\u4E0E\u4E91\u7AEF\u64AD\u653E\u8DB3\u8FF9\u2026" : "\u6682\u65E0\u4E91\u7AEF\u542C\u6B4C\u8BB0\u5F55\uFF0C\u64AD\u653E\u4EFB\u610F QQ\u97F3\u4E50\u66F2\u76EE\u540E\u5C06\u81EA\u52A8\u540C\u6B65\u5E76\u5728\u6B64\u5C55\u793A"),
+                              1
+                              /* TEXT */
+                            ))
+                          ])
+                        ],
+                        64
+                        /* STABLE_FRAGMENT */
                       ))
-                    ])
-                  ],
-                  64
-                  /* STABLE_FRAGMENT */
-                ))
-              ])) : (_openBlock7(), _createElementBlock7("section", _hoisted_121, [
-                _createElementVNode6("div", _hoisted_1222, [
-                  _createElementVNode6("div", _hoisted_1232, [
-                    _cache[90] || (_cache[90] = _createElementVNode6(
+                    ]))
+                  ]),
+                  _: 1
+                  /* STABLE */
+                }, 8, ["name"])
+              ])) : (_openBlock9(), _createElementBlock9("section", _hoisted_155, [
+                _createElementVNode8("div", _hoisted_156, [
+                  _createElementVNode8("div", _hoisted_157, [
+                    _cache[127] || (_cache[127] = _createElementVNode8(
                       "div",
                       null,
                       [
-                        _createElementVNode6("div", { class: "am-setting-title" }, "\u7EA2\u5FC3\u5B9E\u65F6\u540C\u6B65"),
-                        _createElementVNode6("div", { class: "am-setting-desc" }, "\u5728\u64AD\u653E\u5668\u6216\u5217\u8868\u4E2D\u70B9\u4EAE\u7EA2\u5FC3\u65F6\uFF0C\u81EA\u52A8\u540C\u6B65\u5230\u5DF2\u767B\u5F55\u7684 QQ\u97F3\u4E50\u300C\u6211\u559C\u6B22\u300D")
+                        _createElementVNode8("div", { class: "am-setting-title" }, "\u7EA2\u5FC3\u5B9E\u65F6\u540C\u6B65"),
+                        _createElementVNode8("div", { class: "am-setting-desc" }, "\u5728\u64AD\u653E\u5668\u6216\u5217\u8868\u4E2D\u70B9\u4EAE\u7EA2\u5FC3\u65F6\uFF0C\u81EA\u52A8\u540C\u6B65\u5230\u5DF2\u767B\u5F55\u7684 QQ\u97F3\u4E50\u300C\u6211\u559C\u6B22\u300D")
                       ],
                       -1
                       /* CACHED */
                     )),
                     _createVNode4(UiSwitch_default, {
-                      "model-value": _unref5(state).settings?.syncLikeOnHeart ?? true,
-                      onChange: _cache[32] || (_cache[32] = (v) => toggleSetting({ syncLikeOnHeart: v }))
+                      "model-value": _unref6(state).settings?.syncLikeOnHeart ?? true,
+                      onChange: _cache[52] || (_cache[52] = (v) => toggleSetting({ syncLikeOnHeart: v }))
                     }, null, 8, ["model-value"])
                   ]),
-                  _createElementVNode6("div", _hoisted_124, [
-                    _cache[91] || (_cache[91] = _createElementVNode6(
+                  _createElementVNode8("div", _hoisted_158, [
+                    _cache[128] || (_cache[128] = _createElementVNode8(
                       "div",
                       null,
                       [
-                        _createElementVNode6("div", { class: "am-setting-title" }, "\u542C\u6B4C\u8BB0\u5F55\u4E0E\u65F6\u957F\u540C\u6B65\u56DE QQ\u97F3\u4E50"),
-                        _createElementVNode6("div", { class: "am-setting-desc" }, "\u64AD\u653E\u8FBE\u6709\u6548\u65F6\u957F\u540E\u81EA\u52A8\u4E0A\u62A5\u5B98\u65B9\u6D41\u6C34\u7F51\u5173\uFF0C\u540C\u6B65\u7D2F\u79EF\u6700\u8FD1\u64AD\u653E\u3001\u4ECA\u65E5\u542C\u6B4C\u65F6\u957F\u3001\u97F3\u529B\u503C\u4E0E\u542C\u6B4C\u62A5\u544A")
+                        _createElementVNode8("div", { class: "am-setting-title" }, "\u542C\u6B4C\u8BB0\u5F55\u4E0E\u65F6\u957F\u540C\u6B65\u56DE QQ\u97F3\u4E50"),
+                        _createElementVNode8("div", { class: "am-setting-desc" }, "\u64AD\u653E\u8FBE\u6709\u6548\u65F6\u957F\u540E\u81EA\u52A8\u4E0A\u62A5\u5B98\u65B9\u6D41\u6C34\u7F51\u5173\uFF0C\u540C\u6B65\u7D2F\u79EF\u6700\u8FD1\u64AD\u653E\u3001\u4ECA\u65E5\u542C\u6B4C\u65F6\u957F\u3001\u97F3\u529B\u503C\u4E0E\u542C\u6B4C\u62A5\u544A")
                       ],
                       -1
                       /* CACHED */
                     )),
                     _createVNode4(UiSwitch_default, {
-                      "model-value": _unref5(state).settings?.syncListeningHistory ?? true,
-                      onChange: _cache[33] || (_cache[33] = (v) => toggleSetting({ syncListeningHistory: v }))
+                      "model-value": _unref6(state).settings?.syncListeningHistory ?? true,
+                      onChange: _cache[53] || (_cache[53] = (v) => toggleSetting({ syncListeningHistory: v }))
                     }, null, 8, ["model-value"])
                   ]),
-                  _createElementVNode6("div", _hoisted_125, [
-                    _cache[92] || (_cache[92] = _createElementVNode6(
+                  _createElementVNode8("div", _hoisted_159, [
+                    _cache[129] || (_cache[129] = _createElementVNode8(
                       "div",
                       null,
                       [
-                        _createElementVNode6("div", { class: "am-setting-title" }, "\u81FB\u54C1\u6BCD\u5E26\u4E0E\u9AD8\u89E3\u6790\u65E0\u635F\u6D41\u89E3\u5BC6"),
-                        _createElementVNode6("div", { class: "am-setting-desc" }, "\u70B9\u64AD\u4F1A\u5458\u81FB\u54C1\u6BCD\u5E26\u6216\u52A0\u5BC6\u65E0\u635F\u97F3\u8D28\u65F6\uFF0C\u81EA\u52A8\u6267\u884C\u5B9E\u65F6\u6D41\u89E3\u5BC6\u5E76\u652F\u6301\u65E0\u7F1D\u62D6\u52A8\u8FDB\u5EA6")
+                        _createElementVNode8("div", { class: "am-setting-title" }, "\u81FB\u54C1\u6BCD\u5E26\u4E0E\u9AD8\u89E3\u6790\u65E0\u635F\u6D41\u89E3\u5BC6"),
+                        _createElementVNode8("div", { class: "am-setting-desc" }, "\u70B9\u64AD\u4F1A\u5458\u81FB\u54C1\u6BCD\u5E26\u6216\u52A0\u5BC6\u65E0\u635F\u97F3\u8D28\u65F6\uFF0C\u81EA\u52A8\u6267\u884C\u5B9E\u65F6\u6D41\u89E3\u5BC6\u5E76\u652F\u6301\u65E0\u7F1D\u62D6\u52A8\u8FDB\u5EA6")
                       ],
                       -1
                       /* CACHED */
                     )),
                     _createVNode4(UiSwitch_default, {
-                      "model-value": _unref5(state).settings?.preferEncryptedLossless ?? true,
-                      onChange: _cache[34] || (_cache[34] = (v) => toggleSetting({ preferEncryptedLossless: v }))
+                      "model-value": _unref6(state).settings?.preferEncryptedLossless ?? true,
+                      onChange: _cache[54] || (_cache[54] = (v) => toggleSetting({ preferEncryptedLossless: v }))
                     }, null, 8, ["model-value"])
                   ]),
-                  _createElementVNode6("div", _hoisted_126, [
-                    _cache[93] || (_cache[93] = _createElementVNode6(
+                  _createElementVNode8("div", _hoisted_160, [
+                    _cache[130] || (_cache[130] = _createElementVNode8(
                       "div",
                       null,
                       [
-                        _createElementVNode6("div", { class: "am-setting-title" }, "\u9010\u5B57\u5361\u62C9 OK \u6B4C\u8BCD"),
-                        _createElementVNode6("div", { class: "am-setting-desc" }, "\u542F\u7528 QRC \u9010\u5B57\u65F6\u95F4\u8F74\uFF0C\u9A71\u52A8\u5168\u5C4F\u64AD\u653E\u5668\u9010\u5B57\u9AD8\u4EAE\u8DF3\u52A8")
+                        _createElementVNode8("div", { class: "am-setting-title" }, "\u9010\u5B57\u5361\u62C9 OK \u6B4C\u8BCD"),
+                        _createElementVNode8("div", { class: "am-setting-desc" }, "\u542F\u7528 QRC \u9010\u5B57\u65F6\u95F4\u8F74\uFF0C\u9A71\u52A8\u5168\u5C4F\u64AD\u653E\u5668\u9010\u5B57\u9AD8\u4EAE\u8DF3\u52A8")
                       ],
                       -1
                       /* CACHED */
                     )),
                     _createVNode4(UiSwitch_default, {
-                      "model-value": _unref5(state).settings?.enableQrcWordTiming ?? true,
-                      onChange: _cache[35] || (_cache[35] = (v) => toggleSetting({ enableQrcWordTiming: v }))
+                      "model-value": _unref6(state).settings?.enableQrcWordTiming ?? true,
+                      onChange: _cache[55] || (_cache[55] = (v) => toggleSetting({ enableQrcWordTiming: v }))
                     }, null, 8, ["model-value"])
                   ]),
-                  _createElementVNode6("div", _hoisted_127, [
-                    _cache[94] || (_cache[94] = _createElementVNode6(
+                  _createElementVNode8("div", _hoisted_161, [
+                    _cache[131] || (_cache[131] = _createElementVNode8(
                       "div",
                       null,
                       [
-                        _createElementVNode6("div", { class: "am-setting-title" }, "\u5916\u8BED\u6B4C\u8BCD\u7FFB\u8BD1\u4E0E\u7F57\u9A6C\u97F3"),
-                        _createElementVNode6("div", { class: "am-setting-desc" }, "\u81EA\u52A8\u52A0\u8F7D\u5E76\u5BF9\u9F50\u5916\u8BED\u6B4C\u66F2\u7684\u4E2D\u6587\u7FFB\u8BD1\u53CA\u9010\u5B57\u7F57\u9A6C\u97F3\u6CE8\u97F3")
+                        _createElementVNode8("div", { class: "am-setting-title" }, "\u5916\u8BED\u6B4C\u8BCD\u7FFB\u8BD1\u4E0E\u7F57\u9A6C\u97F3"),
+                        _createElementVNode8("div", { class: "am-setting-desc" }, "\u81EA\u52A8\u52A0\u8F7D\u5E76\u5BF9\u9F50\u5916\u8BED\u6B4C\u66F2\u7684\u4E2D\u6587\u7FFB\u8BD1\u53CA\u9010\u5B57\u7F57\u9A6C\u97F3\u6CE8\u97F3")
                       ],
                       -1
                       /* CACHED */
                     )),
                     _createVNode4(UiSwitch_default, {
-                      "model-value": _unref5(state).settings?.enableTranslation ?? true,
-                      onChange: _cache[36] || (_cache[36] = (v) => toggleSetting({ enableTranslation: v, enableRomanization: v }))
+                      "model-value": _unref6(state).settings?.enableTranslation ?? true,
+                      onChange: _cache[56] || (_cache[56] = (v) => toggleSetting({ enableTranslation: v, enableRomanization: v }))
                     }, null, 8, ["model-value"])
                   ]),
-                  _createElementVNode6("div", _hoisted_128, [
-                    _cache[95] || (_cache[95] = _createElementVNode6(
+                  _createElementVNode8("div", _hoisted_1622, [
+                    _cache[132] || (_cache[132] = _createElementVNode8(
                       "div",
                       null,
                       [
-                        _createElementVNode6("div", { class: "am-setting-title" }, "\u65E0\u4F1A\u5458\u6743\u9650\u66F2\u76EE\u64AD\u653E\u8BD5\u542C\u7247\u6BB5"),
-                        _createElementVNode6("div", { class: "am-setting-desc" }, "\u9ED8\u8BA4\u5173\u95ED\u4EE5\u4FBF\u89E6\u53D1\u8DE8\u6E90\u81EA\u52A8\u6362\u6E90\uFF1B\u5F00\u542F\u540E\u5728\u65E0\u6743\u9650\u65F6\u56DE\u9000\u64AD\u653E\u5B98\u65B9\u8BD5\u542C\u7247\u6BB5")
+                        _createElementVNode8("div", { class: "am-setting-title" }, "\u65E0\u4F1A\u5458\u6743\u9650\u66F2\u76EE\u64AD\u653E\u8BD5\u542C\u7247\u6BB5"),
+                        _createElementVNode8("div", { class: "am-setting-desc" }, "\u9ED8\u8BA4\u5173\u95ED\u4EE5\u4FBF\u89E6\u53D1\u8DE8\u6E90\u81EA\u52A8\u6362\u6E90\uFF1B\u5F00\u542F\u540E\u5728\u65E0\u6743\u9650\u65F6\u56DE\u9000\u64AD\u653E\u5B98\u65B9\u8BD5\u542C\u7247\u6BB5")
                       ],
                       -1
                       /* CACHED */
                     )),
                     _createVNode4(UiSwitch_default, {
-                      "model-value": _unref5(state).settings?.allowTrialFallback ?? false,
-                      onChange: _cache[37] || (_cache[37] = (v) => toggleSetting({ allowTrialFallback: v }))
+                      "model-value": _unref6(state).settings?.allowTrialFallback ?? false,
+                      onChange: _cache[57] || (_cache[57] = (v) => toggleSetting({ allowTrialFallback: v }))
                     }, null, 8, ["model-value"])
                   ])
                 ])
@@ -24131,22 +27551,22 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
             /* STABLE */
           })
         ]),
-        _createCommentVNode6(" ====================================================================\n         MODALS (On-Demand Clean Dialogs \u2014 Zero Form Clutter on Main Screen!)\n         ==================================================================== "),
-        _createCommentVNode6(' Modal 1: Sync QQ Favorites -> Local "\u6211\u7684\u559C\u6B22" '),
+        _createCommentVNode8(" ====================================================================\n         MODALS (On-Demand Clean Dialogs \u2014 Zero Form Clutter on Main Screen!)\n         ==================================================================== "),
+        _createCommentVNode8(' Modal 1: Sync QQ Favorites -> Local "\u6211\u7684\u559C\u6B22" '),
         _createVNode4(UiModal_default, {
           open: showSyncLikesModal.value,
           title: "\u540C\u6B65 QQ\u97F3\u4E50\u300C\u6211\u559C\u6B22\u300D",
           description: "\u5C06\u4F60 QQ\u97F3\u4E50\u8D26\u53F7\u4E2D\u7684\u7EA2\u5FC3\u6536\u85CF\u66F2\u76EE\u540C\u6B65\u81F3\u6F9C\u97F3\u672C\u5730\u300C\u6211\u7684\u559C\u6B22\u300D\u6B4C\u5355\u3002",
           "max-width": "430px",
-          onClose: _cache[40] || (_cache[40] = ($event) => showSyncLikesModal.value = false)
+          onClose: _cache[60] || (_cache[60] = ($event) => showSyncLikesModal.value = false)
         }, {
-          footer: _withCtx2(() => [
+          footer: _withCtx3(() => [
             _createVNode4(UiButton_default, {
               variant: "ghost",
               size: "md",
-              onClick: _cache[39] || (_cache[39] = ($event) => showSyncLikesModal.value = false)
+              onClick: _cache[59] || (_cache[59] = ($event) => showSyncLikesModal.value = false)
             }, {
-              default: _withCtx2(() => [..._cache[97] || (_cache[97] = [
+              default: _withCtx3(() => [..._cache[134] || (_cache[134] = [
                 _createTextVNode(
                   "\u53D6\u6D88",
                   -1
@@ -24162,7 +27582,7 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
               loading: syncingLikes.value,
               onClick: handleConfirmSyncLikes
             }, {
-              default: _withCtx2(() => [..._cache[98] || (_cache[98] = [
+              default: _withCtx3(() => [..._cache[135] || (_cache[135] = [
                 _createTextVNode(
                   " \u7ACB\u5373\u540C\u6B65 ",
                   -1
@@ -24173,42 +27593,42 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
               /* STABLE */
             }, 8, ["loading"])
           ]),
-          default: _withCtx2(() => [
-            _createElementVNode6("label", _hoisted_129, [
-              _cache[96] || (_cache[96] = _createElementVNode6(
+          default: _withCtx3(() => [
+            _createElementVNode8("label", _hoisted_163, [
+              _cache[133] || (_cache[133] = _createElementVNode8(
                 "div",
                 null,
                 [
-                  _createElementVNode6("div", { class: "am-setting-title" }, "\u4E25\u683C\u955C\u50CF\u5BF9\u9F50"),
-                  _createElementVNode6("div", { class: "am-setting-desc" }, "\u540C\u65F6\u6E05\u7406\u672C\u5730\u300C\u6211\u7684\u559C\u6B22\u300D\u4E2D\u5DF2\u5728 QQ\u97F3\u4E50\u53D6\u6D88\u6536\u85CF\u7684\u66F2\u76EE\uFF08\u9ED8\u8BA4\u4EC5\u5B89\u5168\u589E\u91CF\u8865\u9F50\uFF09")
+                  _createElementVNode8("div", { class: "am-setting-title" }, "\u4E25\u683C\u955C\u50CF\u5BF9\u9F50"),
+                  _createElementVNode8("div", { class: "am-setting-desc" }, "\u540C\u65F6\u6E05\u7406\u672C\u5730\u300C\u6211\u7684\u559C\u6B22\u300D\u4E2D\u5DF2\u5728 QQ\u97F3\u4E50\u53D6\u6D88\u6536\u85CF\u7684\u66F2\u76EE\uFF08\u9ED8\u8BA4\u4EC5\u5B89\u5168\u589E\u91CF\u8865\u9F50\uFF09")
                 ],
                 -1
                 /* CACHED */
               )),
               _createVNode4(UiSwitch_default, {
                 modelValue: removeStaleLikes.value,
-                "onUpdate:modelValue": _cache[38] || (_cache[38] = ($event) => removeStaleLikes.value = $event)
+                "onUpdate:modelValue": _cache[58] || (_cache[58] = ($event) => removeStaleLikes.value = $event)
               }, null, 8, ["modelValue"])
             ])
           ]),
           _: 1
           /* STABLE */
         }, 8, ["open"]),
-        _createCommentVNode6(" Modal 2: Push CeruMusic Playlist -> QQ Music (Interactive Visual Two-Column Picker!) "),
+        _createCommentVNode8(" Modal 2: Push CeruMusic Playlist -> QQ Music (Interactive Visual Two-Column Picker!) "),
         _createVNode4(UiModal_default, {
           open: showPushModal.value,
           title: "\u63A8\u9001\u672C\u5730\u6B4C\u5355\u5230 QQ\u97F3\u4E50",
           description: "\u81EA\u52A8\u7B5B\u9009\u6240\u9009\u6B4C\u5355\u4E2D\u7684 QQ\u97F3\u4E50\u66F2\u76EE\uFF0C\u6279\u91CF\u5199\u5165 QQ\u97F3\u4E50\u81EA\u5EFA\u6B4C\u5355\u3002",
           "max-width": "620px",
-          onClose: _cache[45] || (_cache[45] = ($event) => showPushModal.value = false)
+          onClose: _cache[65] || (_cache[65] = ($event) => showPushModal.value = false)
         }, {
-          footer: _withCtx2(() => [
+          footer: _withCtx3(() => [
             _createVNode4(UiButton_default, {
               variant: "ghost",
               size: "md",
-              onClick: _cache[44] || (_cache[44] = ($event) => showPushModal.value = false)
+              onClick: _cache[64] || (_cache[64] = ($event) => showPushModal.value = false)
             }, {
-              default: _withCtx2(() => [..._cache[102] || (_cache[102] = [
+              default: _withCtx3(() => [..._cache[139] || (_cache[139] = [
                 _createTextVNode(
                   "\u53D6\u6D88",
                   -1
@@ -24225,7 +27645,7 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
               disabled: !selectedLocalId.value,
               onClick: handleConfirmPushToQq
             }, {
-              default: _withCtx2(() => [..._cache[103] || (_cache[103] = [
+              default: _withCtx3(() => [..._cache[140] || (_cache[140] = [
                 _createTextVNode(
                   " \u5F00\u59CB\u63A8\u9001 ",
                   -1
@@ -24236,21 +27656,21 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
               /* STABLE */
             }, 8, ["loading", "disabled"])
           ]),
-          default: _withCtx2(() => [
-            _createElementVNode6("div", _hoisted_130, [
-              _createCommentVNode6(" Left Column: Pick Source Ceru Playlist "),
-              _createElementVNode6("div", _hoisted_131, [
-                _cache[99] || (_cache[99] = _createElementVNode6(
+          default: _withCtx3(() => [
+            _createElementVNode8("div", _hoisted_164, [
+              _createCommentVNode8(" Left Column: Pick Source Ceru Playlist "),
+              _createElementVNode8("div", _hoisted_165, [
+                _cache[136] || (_cache[136] = _createElementVNode8(
                   "div",
                   { class: "am-push-col-title" },
                   "1. \u9009\u62E9\u6F9C\u97F3\u6B4C\u5355",
                   -1
                   /* CACHED */
                 )),
-                _withDirectives(_createElementVNode6(
+                _withDirectives(_createElementVNode8(
                   "input",
                   {
-                    "onUpdate:modelValue": _cache[41] || (_cache[41] = ($event) => localFilterText.value = $event),
+                    "onUpdate:modelValue": _cache[61] || (_cache[61] = ($event) => localFilterText.value = $event),
                     type: "text",
                     class: "am-input",
                     placeholder: "\u7B5B\u9009\u6B4C\u5355\u540D\u79F0\u2026",
@@ -24262,128 +27682,128 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
                 ), [
                   [_vModelText, localFilterText.value]
                 ]),
-                _createElementVNode6("div", _hoisted_1322, [
-                  (_openBlock7(true), _createElementBlock7(
-                    _Fragment3,
+                _createElementVNode8("div", _hoisted_166, [
+                  (_openBlock9(true), _createElementBlock9(
+                    _Fragment6,
                     null,
-                    _renderList2(filteredLocalPlaylists.value, (lp) => {
-                      return _openBlock7(), _createElementBlock7("button", {
+                    _renderList4(filteredLocalPlaylists.value, (lp) => {
+                      return _openBlock9(), _createElementBlock9("button", {
                         key: `${lp.location}:${lp.id}`,
                         type: "button",
-                        class: _normalizeClass5(["am-pick-item", { selected: selectedLocalId.value === lp.id }]),
+                        class: _normalizeClass7(["am-pick-item", { selected: selectedLocalId.value === lp.id }]),
                         onClick: ($event) => selectedLocalId.value = lp.id
                       }, [
-                        _createElementVNode6("div", _hoisted_134, [
-                          _createElementVNode6(
+                        _createElementVNode8("div", _hoisted_168, [
+                          _createElementVNode8(
                             "span",
-                            _hoisted_135,
-                            _toDisplayString5(lp.name),
+                            _hoisted_169,
+                            _toDisplayString6(lp.name),
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode6(
+                          _createElementVNode8(
                             "span",
-                            _hoisted_136,
-                            _toDisplayString5(lp.location === "cloud" ? "\u4E91\u6B4C\u5355" : "\u672C\u5730") + " \xB7 " + _toDisplayString5(lp.trackCount) + " \u9996 ",
+                            _hoisted_170,
+                            _toDisplayString6(lp.location === "cloud" ? "\u4E91\u6B4C\u5355" : "\u672C\u5730") + " \xB7 " + _toDisplayString6(lp.trackCount) + " \u9996 ",
                             1
                             /* TEXT */
                           )
                         ]),
-                        selectedLocalId.value === lp.id ? (_openBlock7(), _createBlock4(_unref5(Check), {
+                        selectedLocalId.value === lp.id ? (_openBlock9(), _createBlock5(_unref6(Check), {
                           key: 0,
                           size: 15,
                           class: "am-pick-check"
-                        })) : _createCommentVNode6("v-if", true)
-                      ], 10, _hoisted_1332);
+                        })) : _createCommentVNode8("v-if", true)
+                      ], 10, _hoisted_167);
                     }),
                     128
                     /* KEYED_FRAGMENT */
                   )),
-                  !filteredLocalPlaylists.value.length ? (_openBlock7(), _createElementBlock7("div", _hoisted_137, " \u6682\u65E0\u53EF\u7528\u7684\u6F9C\u97F3\u6B4C\u5355 ")) : _createCommentVNode6("v-if", true)
+                  !filteredLocalPlaylists.value.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_171, " \u6682\u65E0\u53EF\u7528\u7684\u6F9C\u97F3\u6B4C\u5355 ")) : _createCommentVNode8("v-if", true)
                 ])
               ]),
-              _createElementVNode6("div", _hoisted_138, [
-                _createVNode4(_unref5(ArrowRight), { size: 18 })
+              _createElementVNode8("div", _hoisted_1722, [
+                _createVNode4(_unref6(ArrowRight), { size: 18 })
               ]),
-              _createCommentVNode6(" Right Column: Pick Target QQ Owned Playlist "),
-              _createElementVNode6("div", _hoisted_139, [
-                _cache[101] || (_cache[101] = _createElementVNode6(
+              _createCommentVNode8(" Right Column: Pick Target QQ Owned Playlist "),
+              _createElementVNode8("div", _hoisted_173, [
+                _cache[138] || (_cache[138] = _createElementVNode8(
                   "div",
                   { class: "am-push-col-title" },
                   "2. \u9009\u62E9\u76EE\u6807 QQ\u97F3\u4E50\u6B4C\u5355",
                   -1
                   /* CACHED */
                 )),
-                _createElementVNode6("div", _hoisted_140, [
-                  _createElementVNode6(
+                _createElementVNode8("div", _hoisted_174, [
+                  _createElementVNode8(
                     "button",
                     {
                       type: "button",
-                      class: _normalizeClass5(["am-pick-item", { selected: selectedQqTarget.value === "__new__" }]),
-                      onClick: _cache[42] || (_cache[42] = ($event) => selectedQqTarget.value = "__new__")
+                      class: _normalizeClass7(["am-pick-item", { selected: selectedQqTarget.value === "__new__" }]),
+                      onClick: _cache[62] || (_cache[62] = ($event) => selectedQqTarget.value = "__new__")
                     },
                     [
-                      _cache[100] || (_cache[100] = _createElementVNode6(
+                      _cache[137] || (_cache[137] = _createElementVNode8(
                         "div",
                         { class: "am-pick-main" },
                         [
-                          _createElementVNode6("span", { class: "am-pick-name" }, "+ \u81EA\u52A8\u65B0\u5EFA\u540C\u540D/\u81EA\u5B9A\u4E49\u6B4C\u5355"),
-                          _createElementVNode6("span", { class: "am-pick-sub" }, "\u5728 QQ\u97F3\u4E50\u521B\u5EFA\u65B0\u6B4C\u5355\u5E76\u5199\u5165")
+                          _createElementVNode8("span", { class: "am-pick-name" }, "+ \u81EA\u52A8\u65B0\u5EFA\u540C\u540D/\u81EA\u5B9A\u4E49\u6B4C\u5355"),
+                          _createElementVNode8("span", { class: "am-pick-sub" }, "\u5728 QQ\u97F3\u4E50\u521B\u5EFA\u65B0\u6B4C\u5355\u5E76\u5199\u5165")
                         ],
                         -1
                         /* CACHED */
                       )),
-                      selectedQqTarget.value === "__new__" ? (_openBlock7(), _createBlock4(_unref5(Check), {
+                      selectedQqTarget.value === "__new__" ? (_openBlock9(), _createBlock5(_unref6(Check), {
                         key: 0,
                         size: 15,
                         class: "am-pick-check"
-                      })) : _createCommentVNode6("v-if", true)
+                      })) : _createCommentVNode8("v-if", true)
                     ],
                     2
                     /* CLASS */
                   ),
-                  (_openBlock7(true), _createElementBlock7(
-                    _Fragment3,
+                  (_openBlock9(true), _createElementBlock9(
+                    _Fragment6,
                     null,
-                    _renderList2(ownedQqPlaylists.value, (qp) => {
-                      return _openBlock7(), _createElementBlock7("button", {
+                    _renderList4(ownedQqPlaylists.value, (qp) => {
+                      return _openBlock9(), _createElementBlock9("button", {
                         key: qp.id,
                         type: "button",
-                        class: _normalizeClass5(["am-pick-item", { selected: selectedQqTarget.value === String(qp.dirId) }]),
+                        class: _normalizeClass7(["am-pick-item", { selected: selectedQqTarget.value === String(qp.dirId) }]),
                         onClick: ($event) => selectedQqTarget.value = String(qp.dirId)
                       }, [
-                        _createElementVNode6("div", _hoisted_1422, [
-                          _createElementVNode6(
+                        _createElementVNode8("div", _hoisted_176, [
+                          _createElementVNode8(
                             "span",
-                            _hoisted_1432,
-                            _toDisplayString5(qp.name),
+                            _hoisted_177,
+                            _toDisplayString6(qp.name),
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode6(
+                          _createElementVNode8(
                             "span",
-                            _hoisted_144,
-                            "\u5DF2\u6709 " + _toDisplayString5(qp.trackCount) + " \u9996",
+                            _hoisted_178,
+                            "\u5DF2\u6709 " + _toDisplayString6(qp.trackCount) + " \u9996",
                             1
                             /* TEXT */
                           )
                         ]),
-                        selectedQqTarget.value === String(qp.dirId) ? (_openBlock7(), _createBlock4(_unref5(Check), {
+                        selectedQqTarget.value === String(qp.dirId) ? (_openBlock9(), _createBlock5(_unref6(Check), {
                           key: 0,
                           size: 15,
                           class: "am-pick-check"
-                        })) : _createCommentVNode6("v-if", true)
-                      ], 10, _hoisted_141);
+                        })) : _createCommentVNode8("v-if", true)
+                      ], 10, _hoisted_175);
                     }),
                     128
                     /* KEYED_FRAGMENT */
                   ))
                 ]),
-                selectedQqTarget.value === "__new__" ? _withDirectives((_openBlock7(), _createElementBlock7(
+                selectedQqTarget.value === "__new__" ? _withDirectives((_openBlock9(), _createElementBlock9(
                   "input",
                   {
                     key: 0,
-                    "onUpdate:modelValue": _cache[43] || (_cache[43] = ($event) => newQqPlaylistName.value = $event),
+                    "onUpdate:modelValue": _cache[63] || (_cache[63] = ($event) => newQqPlaylistName.value = $event),
                     type: "text",
                     class: "am-input",
                     placeholder: "\u81EA\u5B9A\u4E49\u65B0\u6B4C\u5355\u540D\uFF08\u7559\u7A7A\u5219\u6CBF\u7528\u539F\u6B4C\u5355\u540D\uFF09",
@@ -24394,28 +27814,28 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
                   /* NEED_PATCH */
                 )), [
                   [_vModelText, newQqPlaylistName.value]
-                ]) : _createCommentVNode6("v-if", true)
+                ]) : _createCommentVNode8("v-if", true)
               ])
             ])
           ]),
           _: 1
           /* STABLE */
         }, 8, ["open"]),
-        _createCommentVNode6(" Modal 3: Create New QQ Playlist "),
+        _createCommentVNode8(" Modal 3: Create New QQ Playlist "),
         _createVNode4(UiModal_default, {
           open: showCreateModal.value,
           title: "\u65B0\u5EFA QQ\u97F3\u4E50\u6B4C\u5355",
           description: "\u5728\u5F53\u524D\u767B\u5F55\u7684 QQ\u97F3\u4E50\u8D26\u53F7\u4E0B\u521B\u5EFA\u4E00\u4E2A\u65B0\u7684\u81EA\u5EFA\u6B4C\u5355\u3002",
           "max-width": "400px",
-          onClose: _cache[48] || (_cache[48] = ($event) => showCreateModal.value = false)
+          onClose: _cache[68] || (_cache[68] = ($event) => showCreateModal.value = false)
         }, {
-          footer: _withCtx2(() => [
+          footer: _withCtx3(() => [
             _createVNode4(UiButton_default, {
               variant: "ghost",
               size: "md",
-              onClick: _cache[47] || (_cache[47] = ($event) => showCreateModal.value = false)
+              onClick: _cache[67] || (_cache[67] = ($event) => showCreateModal.value = false)
             }, {
-              default: _withCtx2(() => [..._cache[104] || (_cache[104] = [
+              default: _withCtx3(() => [..._cache[141] || (_cache[141] = [
                 _createTextVNode(
                   "\u53D6\u6D88",
                   -1
@@ -24432,7 +27852,7 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
               disabled: !standaloneQqPlaylistName.value.trim(),
               onClick: handleConfirmCreatePlaylist
             }, {
-              default: _withCtx2(() => [..._cache[105] || (_cache[105] = [
+              default: _withCtx3(() => [..._cache[142] || (_cache[142] = [
                 _createTextVNode(
                   " \u521B\u5EFA ",
                   -1
@@ -24443,17 +27863,17 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
               /* STABLE */
             }, 8, ["loading", "disabled"])
           ]),
-          default: _withCtx2(() => [
-            _createElementVNode6(
+          default: _withCtx3(() => [
+            _createElementVNode8(
               "form",
               {
-                onSubmit: _withModifiers4(handleConfirmCreatePlaylist, ["prevent"])
+                onSubmit: _withModifiers5(handleConfirmCreatePlaylist, ["prevent"])
               },
               [
-                _withDirectives(_createElementVNode6(
+                _withDirectives(_createElementVNode8(
                   "input",
                   {
-                    "onUpdate:modelValue": _cache[46] || (_cache[46] = ($event) => standaloneQqPlaylistName.value = $event),
+                    "onUpdate:modelValue": _cache[66] || (_cache[66] = ($event) => standaloneQqPlaylistName.value = $event),
                     type: "text",
                     class: "am-input",
                     placeholder: "\u8F93\u5165\u65B0\u6B4C\u5355\u540D\u79F0\u2026",
@@ -24473,21 +27893,21 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
           _: 1
           /* STABLE */
         }, 8, ["open"]),
-        _createCommentVNode6(" Modal 4: Confirm Delete Owned QQ Playlist "),
+        _createCommentVNode8(" Modal 4: Confirm Delete Owned QQ Playlist "),
         _createVNode4(UiModal_default, {
           open: !!pendingDeletePlaylist.value,
           title: "\u5220\u9664\u81EA\u5EFA\u6B4C\u5355",
           description: `\u786E\u5B9A\u8981\u5728 QQ\u97F3\u4E50\u4E2D\u6C38\u4E45\u5220\u9664\u81EA\u5EFA\u6B4C\u5355\u300C${pendingDeletePlaylist.value?.name || ""}\u300D\u5417\uFF1F\u6B64\u64CD\u4F5C\u4E0D\u53EF\u64A4\u9500\u3002`,
           "max-width": "400px",
-          onClose: _cache[50] || (_cache[50] = ($event) => pendingDeletePlaylist.value = null)
+          onClose: _cache[70] || (_cache[70] = ($event) => pendingDeletePlaylist.value = null)
         }, {
-          footer: _withCtx2(() => [
+          footer: _withCtx3(() => [
             _createVNode4(UiButton_default, {
               variant: "ghost",
               size: "md",
-              onClick: _cache[49] || (_cache[49] = ($event) => pendingDeletePlaylist.value = null)
+              onClick: _cache[69] || (_cache[69] = ($event) => pendingDeletePlaylist.value = null)
             }, {
-              default: _withCtx2(() => [..._cache[106] || (_cache[106] = [
+              default: _withCtx3(() => [..._cache[143] || (_cache[143] = [
                 _createTextVNode(
                   "\u53D6\u6D88",
                   -1
@@ -24503,7 +27923,7 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
               loading: busy.value,
               onClick: handleConfirmDeletePlaylist
             }, {
-              default: _withCtx2(() => [..._cache[107] || (_cache[107] = [
+              default: _withCtx3(() => [..._cache[144] || (_cache[144] = [
                 _createTextVNode(
                   " \u786E\u8BA4\u5220\u9664 ",
                   -1
@@ -24516,14 +27936,23 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
           ]),
           _: 1
           /* STABLE */
-        }, 8, ["open", "description"])
-      ], 8, _hoisted_17);
+        }, 8, ["open", "description"]),
+        _createVNode4(UiContextMenu_default, {
+          open: ctxMenu.value.open,
+          x: ctxMenu.value.x,
+          y: ctxMenu.value.y,
+          header: ctxMenu.value.header,
+          items: ctxMenu.value.items,
+          onClose: closeCtxMenu,
+          onSelect: handleCtxMenuSelect
+        }, null, 8, ["open", "x", "y", "header", "items"])
+      ], 40, _hoisted_19);
     };
   }
 });
-__ceru_component7.__scopeId = "data-v-b3b5b387c024";
-var MusicHubDrawer_default = __ceru_component7;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-hub-sticky[data-v-b3b5b387c024] {\n  position: sticky;\n  top: 0;\n  z-index: 20;\n  background: var(--am-header-glass);\n  backdrop-filter: blur(22px) saturate(180%);\n  -webkit-backdrop-filter: blur(22px) saturate(180%);\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-hub-sticky-inner[data-v-b3b5b387c024] {\n  width: 100%;\n  padding: 13px 2rem;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n}\n@media (max-width: 780px) {\n  .am-hub-sticky-inner[data-v-b3b5b387c024] {\n    padding: 12px 18px;\n  }\n}\n.am-profile-chip[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n}\n.am-profile-avatar[data-v-b3b5b387c024] {\n  width: 40px;\n  height: 40px;\n  border-radius: 50%;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);\n}\n.am-profile-avatar.fallback[data-v-b3b5b387c024] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-profile-meta[data-v-b3b5b387c024] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-profile-name-row[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n}\n.am-profile-name[data-v-b3b5b387c024] {\n  font-size: 14.5px;\n  font-weight: 670;\n  letter-spacing: -0.01em;\n  color: var(--am-fg);\n}\n.am-profile-sub[data-v-b3b5b387c024] {\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  margin-top: 1px;\n}\n.am-hub-nav-right[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-live-radio-pill[data-v-b3b5b387c024] {\n  height: 30px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid var(--am-danger-soft);\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: transform 140ms var(--am-spring);\n}\n.am-live-radio-pill[data-v-b3b5b387c024]:hover {\n  transform: scale(1.02);\n}\n.am-toast-bar[data-v-b3b5b387c024] {\n  margin-top: 14px;\n  padding: 10px 14px;\n  border-radius: 10px;\n  font-size: 12.5px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n.am-toast-bar.ok[data-v-b3b5b387c024] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-toast-bar.err[data-v-b3b5b387c024] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-toast-close[data-v-b3b5b387c024] {\n  border: 0;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n  padding: 2px;\n  display: flex;\n}\n.am-tab-body[data-v-b3b5b387c024] {\n  padding-top: 18px;\n}\n.am-library-toolbar[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  margin-bottom: 20px;\n  flex-wrap: wrap;\n}\n.am-filter-pills[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n.am-pill[data-v-b3b5b387c024] {\n  height: 30px;\n  padding: 0 13px;\n  border-radius: 999px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  cursor: pointer;\n  transition: background-color 160ms var(--am-spring), color 160ms ease;\n}\n.am-pill[data-v-b3b5b387c024]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-pill.active[data-v-b3b5b387c024] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n  font-weight: 630;\n}\n.am-library-actions[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-empty-box[data-v-b3b5b387c024] {\n  margin-top: 28px;\n  padding: 52px 24px;\n  border-radius: 18px;\n  border: 1px dashed var(--am-border-strong);\n  background: var(--am-surface);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  gap: 10px;\n  color: var(--am-fg-secondary);\n}\n.am-empty-box h3[data-v-b3b5b387c024] {\n  margin: 4px 0 0;\n  font-size: 16.5px;\n  font-weight: 670;\n  color: var(--am-fg);\n}\n.am-empty-box p[data-v-b3b5b387c024] {\n  margin: 0;\n  max-width: 460px;\n  font-size: 13px;\n  line-height: 1.55;\n}\n.am-spotlight-header[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  margin-bottom: 18px;\n}\n.am-spotlight-capsule[data-v-b3b5b387c024] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n  max-width: 520px;\n  height: 40px;\n  padding: 0 6px 0 13px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-spotlight-capsule[data-v-b3b5b387c024]:focus-within {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-spotlight-icon[data-v-b3b5b387c024] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-spotlight-input[data-v-b3b5b387c024] {\n  flex: 1;\n  min-width: 0;\n  height: 100%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13.2px;\n  padding: 0 10px;\n  outline: none;\n}\n.am-spotlight-input[data-v-b3b5b387c024]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-spotlight-clear[data-v-b3b5b387c024] {\n  width: 24px;\n  height: 24px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-muted);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  margin-right: 4px;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n.am-spotlight-clear[data-v-b3b5b387c024]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-spotlight-submit[data-v-b3b5b387c024] {\n  height: 28px;\n  padding: 0 12px;\n  border-radius: 8px;\n  border: 0;\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  flex-shrink: 0;\n  transition: opacity 150ms ease, transform 130ms var(--am-spring);\n}\n.am-spotlight-submit[data-v-b3b5b387c024]:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n.am-spotlight-submit[data-v-b3b5b387c024]:not(:disabled):active {\n  transform: scale(0.96);\n}\n.am-search-summary-bar[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n.am-text-btn[data-v-b3b5b387c024] {\n  border: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  cursor: pointer;\n  padding: 4px 6px;\n  border-radius: 6px;\n}\n.am-text-btn[data-v-b3b5b387c024]:hover {\n  background: var(--am-accent-soft);\n}\n.am-nowplaying-card[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 14px 18px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  flex-wrap: wrap;\n}\n.am-nowplaying-left[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 14px;\n  min-width: 0;\n}\n.am-nowplaying-art[data-v-b3b5b387c024] {\n  width: 54px;\n  height: 54px;\n  border-radius: 11px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow);\n}\n.am-nowplaying-art.fallback[data-v-b3b5b387c024] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-nowplaying-meta[data-v-b3b5b387c024] {\n  min-width: 0;\n}\n.am-nowplaying-eyebrow[data-v-b3b5b387c024] {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n  font-weight: 650;\n  color: var(--am-accent);\n}\n.am-nowplaying-title[data-v-b3b5b387c024] {\n  margin-top: 2px;\n  font-size: 15px;\n  font-weight: 680;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-sub[data-v-b3b5b387c024] {\n  margin-top: 1px;\n  font-size: 12.2px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-actions[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-detail-page[data-v-b3b5b387c024] {\n  display: flex;\n  flex-direction: column;\n}\n.am-breadcrumb-bar[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 14px;\n}\n.am-back-pill[data-v-b3b5b387c024] {\n  height: 32px;\n  padding: 0 12px 0 9px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition:\n    background-color 160ms ease,\n    border-color 160ms ease,\n    transform 130ms var(--am-spring);\n}\n.am-back-pill[data-v-b3b5b387c024]:hover {\n  background: var(--am-surface-hover);\n  border-color: var(--am-border-strong);\n}\n.am-back-pill[data-v-b3b5b387c024]:active {\n  transform: scale(0.97);\n}\n.am-crumb-root[data-v-b3b5b387c024] {\n  height: 32px;\n  padding: 0 10px;\n  border-radius: 999px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.2px;\n  cursor: pointer;\n}\n.am-crumb-root[data-v-b3b5b387c024]:hover {\n  color: var(--am-fg);\n  background: var(--am-surface-hover);\n}\n.am-editorial-hero[data-v-b3b5b387c024] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 28px;\n  padding: 22px 24px;\n  border-radius: 20px;\n  overflow: hidden;\n  background: var(--am-surface);\n  border: 1px solid var(--am-hairline);\n}\n.am-editorial-glow[data-v-b3b5b387c024] {\n  position: absolute;\n  inset: -30%;\n  background-size: cover;\n  background-position: center;\n  filter: blur(56px) saturate(170%);\n  opacity: 0.18;\n  pointer-events: none;\n  z-index: 0;\n}\n@media (max-width: 640px) {\n  .am-editorial-hero[data-v-b3b5b387c024] {\n    flex-direction: column;\n    align-items: flex-start;\n    gap: 18px;\n  }\n}\n.am-editorial-art[data-v-b3b5b387c024] {\n  position: relative;\n  z-index: 1;\n  width: 152px;\n  height: 152px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-editorial-art.artist[data-v-b3b5b387c024] {\n  border-radius: 50%;\n}\n.am-editorial-art.album[data-v-b3b5b387c024] {\n  border-radius: 16px;\n}\n.am-editorial-copy[data-v-b3b5b387c024] {\n  position: relative;\n  z-index: 1;\n  flex: 1;\n  min-width: 0;\n}\n.am-editorial-eyebrow[data-v-b3b5b387c024] {\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  color: var(--am-accent);\n}\n.am-editorial-title[data-v-b3b5b387c024] {\n  margin: 5px 0 7px;\n  font-size: 30px;\n  font-weight: 780;\n  letter-spacing: -0.028em;\n  color: var(--am-fg);\n  line-height: 1.18;\n}\n.am-editorial-meta[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 4px;\n  font-size: 13px;\n  font-weight: 520;\n  color: var(--am-fg-secondary);\n}\n.am-author-link[data-v-b3b5b387c024] {\n  border: 0;\n  padding: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-weight: 620;\n  cursor: pointer;\n}\n.am-author-link[data-v-b3b5b387c024]:hover {\n  text-decoration: underline;\n}\n.am-editorial-bio[data-v-b3b5b387c024] {\n  margin: 10px 0 0;\n  max-width: 780px;\n  font-size: 12.6px;\n  line-height: 1.58;\n  color: var(--am-fg-secondary);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  cursor: pointer;\n}\n.am-editorial-bio.expanded[data-v-b3b5b387c024] {\n  display: block;\n  -webkit-line-clamp: unset;\n}\n.am-editorial-actions[data-v-b3b5b387c024] {\n  margin-top: 16px;\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.am-album-tracklist[data-v-b3b5b387c024] {\n  margin-top: 20px;\n  display: flex;\n  flex-direction: column;\n}\n.am-artist-grid[data-v-b3b5b387c024] {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));\n  gap: 20px 16px;\n}\n.am-artist-circle-card[data-v-b3b5b387c024] {\n  border: 0;\n  background: transparent;\n  padding: 10px 8px;\n  border-radius: 16px;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  cursor: pointer;\n  color: var(--am-fg);\n  font: inherit;\n  transition: background-color 180ms var(--am-spring), transform 200ms var(--am-spring);\n}\n.am-artist-circle-card[data-v-b3b5b387c024]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-2px);\n}\n.am-artist-circle-card img[data-v-b3b5b387c024] {\n  width: 102px;\n  height: 102px;\n  border-radius: 50%;\n  object-fit: cover;\n  box-shadow: var(--am-cover-shadow);\n  margin-bottom: 10px;\n  transition: transform 240ms var(--am-spring);\n}\n.am-artist-circle-card:hover img[data-v-b3b5b387c024] {\n  transform: scale(1.045);\n}\n.am-artist-cname[data-v-b3b5b387c024] {\n  font-size: 13.5px;\n  font-weight: 620;\n}\n.am-artist-csub[data-v-b3b5b387c024] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n}\n.am-settings-panel[data-v-b3b5b387c024] {\n  max-width: 780px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  padding: 4px 20px;\n}\n.am-setting-row[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 16px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-setting-row.last[data-v-b3b5b387c024] {\n  border-bottom: 0;\n}\n.am-setting-title[data-v-b3b5b387c024] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-setting-desc[data-v-b3b5b387c024] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-modal-option-row[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 12px 14px;\n  border-radius: 12px;\n  background: var(--am-muted-surface);\n  cursor: pointer;\n}\n.am-push-studio[data-v-b3b5b387c024] {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);\n  gap: 12px;\n  align-items: stretch;\n}\n@media (max-width: 580px) {\n  .am-push-studio[data-v-b3b5b387c024] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-push-arrow[data-v-b3b5b387c024] {\n    display: none;\n  }\n}\n.am-push-col[data-v-b3b5b387c024] {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.am-push-col-title[data-v-b3b5b387c024] {\n  font-size: 12px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 8px;\n}\n.am-push-arrow[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n  padding-top: 24px;\n}\n.am-pick-list[data-v-b3b5b387c024] {\n  height: 220px;\n  overflow-y: auto;\n  border-radius: 11px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  padding: 4px;\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n.am-pick-item[data-v-b3b5b387c024] {\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  padding: 8px 10px;\n  border-radius: 8px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n.am-pick-item[data-v-b3b5b387c024]:hover {\n  background: var(--am-surface-hover);\n}\n.am-pick-item.selected[data-v-b3b5b387c024] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-pick-main[data-v-b3b5b387c024] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-pick-name[data-v-b3b5b387c024] {\n  font-size: 12.5px;\n  font-weight: 580;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-pick-sub[data-v-b3b5b387c024] {\n  font-size: 11px;\n  opacity: 0.75;\n  margin-top: 1px;\n}\n.am-pick-check[data-v-b3b5b387c024] {\n  flex-shrink: 0;\n}\n.am-pick-empty[data-v-b3b5b387c024] {\n  padding: 32px 12px;\n  text-align: center;\n  font-size: 12px;\n  color: var(--am-fg-muted);\n}\n.am-scrobble-strip[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 13px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-scrobble-left[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: flex-start;\n  gap: 11px;\n  min-width: 0;\n}\n.am-scrobble-dot[data-v-b3b5b387c024] {\n  width: 9px;\n  height: 9px;\n  border-radius: 999px;\n  margin-top: 5px;\n  flex-shrink: 0;\n  background: var(--am-fg-muted);\n  opacity: 0.45;\n  transition:\n    background-color 180ms ease,\n    box-shadow 180ms ease,\n    opacity 180ms ease;\n}\n.am-scrobble-dot.active[data-v-b3b5b387c024] {\n  background: var(--am-accent);\n  opacity: 1;\n  box-shadow: 0 0 0 4px var(--am-accent-soft);\n}\n.am-scrobble-copy[data-v-b3b5b387c024] {\n  min-width: 0;\n}\n.am-scrobble-title[data-v-b3b5b387c024] {\n  font-size: 13px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-scrobble-sub[data-v-b3b5b387c024] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-scrobble-right[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-shrink: 0;\n}\n.am-replay-bento[data-v-b3b5b387c024] {\n  margin-top: 14px;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n}\n@media (max-width: 580px) {\n  .am-replay-bento[data-v-b3b5b387c024] {\n    grid-template-columns: 1fr;\n  }\n}\n.am-replay-card[data-v-b3b5b387c024] {\n  padding: 15px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;\n}\n.am-replay-card.highlight[data-v-b3b5b387c024] {\n  background:\n    linear-gradient(\n      145deg,\n      var(--am-accent-soft),\n      var(--am-surface-solid) 68%);\n  border-color: color-mix(in srgb, var(--am-accent) 28%, var(--am-border));\n}\n.am-replay-card-head[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11.5px;\n  font-weight: 590;\n  color: var(--am-fg-secondary);\n}\n.am-replay-card.highlight .am-replay-card-head[data-v-b3b5b387c024] {\n  color: var(--am-accent);\n}\n.am-replay-value[data-v-b3b5b387c024] {\n  font-size: 21px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  line-height: 1.2;\n}\n.am-replay-meta[data-v-b3b5b387c024] {\n  font-size: 11.5px;\n  line-height: 1.4;\n  color: var(--am-fg-muted);\n}\n.am-replay-chart-card[data-v-b3b5b387c024] {\n  margin-top: 14px;\n  padding: 15px 16px 13px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-replay-chart-head[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-bottom: 12px;\n}\n.am-replay-chart-title[data-v-b3b5b387c024] {\n  font-size: 12.5px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-replay-chart-unit[data-v-b3b5b387c024] {\n  font-size: 11px;\n  color: var(--am-fg-muted);\n}\n.am-replay-bars[data-v-b3b5b387c024] {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 8px;\n  align-items: end;\n}\n.am-replay-bar-col[data-v-b3b5b387c024] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.am-replay-bar-num[data-v-b3b5b387c024] {\n  font-size: 10.5px;\n  font-weight: 560;\n  color: var(--am-fg-secondary);\n}\n.am-replay-bar-track[data-v-b3b5b387c024] {\n  width: 100%;\n  max-width: 24px;\n  height: 64px;\n  border-radius: 7px;\n  background: var(--am-surface-hover);\n  display: flex;\n  align-items: flex-end;\n  overflow: hidden;\n}\n.am-replay-bar-fill[data-v-b3b5b387c024] {\n  width: 100%;\n  border-radius: 7px;\n  background: var(--am-accent);\n  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);\n}\n.am-replay-bar-label[data-v-b3b5b387c024] {\n  font-size: 10.5px;\n  color: var(--am-fg-muted);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n.am-profile-cards-grid[data-v-b3b5b387c024] {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 10px;\n}\n@media (max-width: 560px) {\n  .am-profile-cards-grid[data-v-b3b5b387c024] {\n    grid-template-columns: 1fr;\n  }\n}\n.am-profile-archive-card[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  padding: 10px 12px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 150ms ease, transform 150ms ease;\n}\n.am-profile-archive-card[data-v-b3b5b387c024]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-1px);\n}\n.am-profile-archive-cover[data-v-b3b5b387c024] {\n  width: 42px;\n  height: 42px;\n  border-radius: 9px;\n  object-fit: cover;\n  flex-shrink: 0;\n  background: var(--am-surface-hover);\n}\n.am-profile-archive-cover.fallback[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-profile-archive-info[data-v-b3b5b387c024] {\n  flex: 1;\n  min-width: 0;\n}\n.am-profile-archive-title[data-v-b3b5b387c024] {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-profile-archive-sub[data-v-b3b5b387c024] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-profile-archive-arrow[data-v-b3b5b387c024] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-report-list-toolbar[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n.am-report-detail-head[data-v-b3b5b387c024] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n\n/* <stdin> */\n.am-track-row[data-v-61cf63b1a32e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-61cf63b1a32e]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-61cf63b1a32e]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-61cf63b1a32e]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-61cf63b1a32e] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-61cf63b1a32e] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-61cf63b1a32e] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-61cf63b1a32e] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-61cf63b1a32e] {\n  opacity: 1;\n}\n.am-track-num[data-v-61cf63b1a32e] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-61cf63b1a32e] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-61cf63b1a32e] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-61cf63b1a32e] {\n  display: block;\n}\n.am-track-body[data-v-61cf63b1a32e] {\n  flex: 1;\n  min-width: 0;\n}\n.am-track-title-line[data-v-61cf63b1a32e] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-61cf63b1a32e] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-61cf63b1a32e] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-61cf63b1a32e] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-61cf63b1a32e]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-time[data-v-61cf63b1a32e] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n.am-art-card[data-v-2e87ca5bc184] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-2e87ca5bc184] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-2e87ca5bc184]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-2e87ca5bc184] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-2e87ca5bc184] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-2e87ca5bc184] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-2e87ca5bc184] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-2e87ca5bc184] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-2e87ca5bc184] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-2e87ca5bc184] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-2e87ca5bc184] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-2e87ca5bc184] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-2e87ca5bc184] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-2e87ca5bc184] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-2e87ca5bc184]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-2e87ca5bc184]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-2e87ca5bc184] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-2e87ca5bc184] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-2e87ca5bc184]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-art-meta[data-v-2e87ca5bc184] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-2e87ca5bc184] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-2e87ca5bc184] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n.ui-modal-backdrop[data-v-5d844ec0461e] {\n  position: fixed;\n  inset: 0;\n  z-index: 60;\n  background: var(--am-backdrop);\n  backdrop-filter: blur(10px);\n  -webkit-backdrop-filter: blur(10px);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n.ui-modal-panel[data-v-5d844ec0461e] {\n  width: 100%;\n  max-width: 520px;\n  max-height: 85vh;\n  display: flex;\n  flex-direction: column;\n  border-radius: 16px;\n  background: var(--am-surface-solid);\n  border: 1px solid var(--am-border-strong);\n  box-shadow: var(--am-modal-shadow);\n  overflow: hidden;\n}\n.ui-modal-head[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 18px 20px 12px;\n}\n.ui-modal-title[data-v-5d844ec0461e] {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 680;\n  letter-spacing: -0.015em;\n  color: var(--am-fg);\n}\n.ui-modal-desc[data-v-5d844ec0461e] {\n  margin: 4px 0 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  line-height: 1.45;\n}\n.ui-modal-close[data-v-5d844ec0461e] {\n  width: 28px;\n  height: 28px;\n  border-radius: 8px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n.ui-modal-close[data-v-5d844ec0461e]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-modal-body[data-v-5d844ec0461e] {\n  padding: 4px 20px 18px;\n  overflow-y: auto;\n}\n.ui-modal-foot[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n  padding: 12px 20px 16px;\n  border-top: 1px solid var(--am-hairline);\n}\n.ui-modal-anim-enter-active[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active[data-v-5d844ec0461e] {\n  transition: opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-active .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active .ui-modal-panel[data-v-5d844ec0461e] {\n  transition: transform 220ms var(--am-spring), opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-from[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to[data-v-5d844ec0461e] {\n  opacity: 0;\n}\n.ui-modal-anim-enter-from .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to .ui-modal-panel[data-v-5d844ec0461e] {\n  transform: scale(0.955) translateY(6px);\n  opacity: 0;\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active,\n.am-fade-slide-leave-active {\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-push-leave-active,\n.am-nav-pop-enter-active,\n.am-nav-pop-leave-active {\n  transition: opacity 220ms var(--am-spring), transform 240ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(MusicHubDrawer_default,bridge);};};
+__ceru_component9.__scopeId = "data-v-b40188b6877e";
+var MusicHubDrawer_default = __ceru_component9;
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-hub-sticky[data-v-b40188b6877e] {\n  position: sticky;\n  top: 0;\n  z-index: 20;\n  background: var(--am-header-glass);\n  backdrop-filter: blur(22px) saturate(180%);\n  -webkit-backdrop-filter: blur(22px) saturate(180%);\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-hub-sticky-inner[data-v-b40188b6877e] {\n  width: 100%;\n  padding: 13px 2rem;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n}\n@media (max-width: 780px) {\n  .am-hub-sticky-inner[data-v-b40188b6877e] {\n    padding: 12px 18px;\n  }\n}\n.am-profile-chip[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n}\n.am-profile-avatar[data-v-b40188b6877e] {\n  width: 40px;\n  height: 40px;\n  border-radius: 50%;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);\n}\n.am-profile-avatar.fallback[data-v-b40188b6877e] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-profile-meta[data-v-b40188b6877e] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-profile-name-row[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n}\n.am-profile-name[data-v-b40188b6877e] {\n  font-size: 14.5px;\n  font-weight: 670;\n  letter-spacing: -0.01em;\n  color: var(--am-fg);\n}\n.am-profile-sub[data-v-b40188b6877e] {\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  margin-top: 1px;\n}\n.am-hub-nav-right[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-live-radio-pill[data-v-b40188b6877e] {\n  height: 30px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid var(--am-danger-soft);\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: transform 140ms var(--am-spring);\n}\n.am-live-radio-pill[data-v-b40188b6877e]:hover {\n  transform: scale(1.02);\n}\n.am-toast-bar[data-v-b40188b6877e] {\n  margin-top: 14px;\n  padding: 10px 14px;\n  border-radius: 10px;\n  font-size: 12.5px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n.am-toast-bar.ok[data-v-b40188b6877e] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-toast-bar.err[data-v-b40188b6877e] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-toast-close[data-v-b40188b6877e] {\n  border: 0;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n  padding: 2px;\n  display: flex;\n}\n.am-tab-body[data-v-b40188b6877e] {\n  padding-top: 18px;\n}\n.am-library-toolbar[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  margin-bottom: 20px;\n  flex-wrap: wrap;\n}\n.am-filter-pills[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n.am-pill[data-v-b40188b6877e] {\n  height: 30px;\n  padding: 0 13px;\n  border-radius: 999px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  cursor: pointer;\n  transition: background-color 160ms var(--am-spring), color 160ms ease;\n}\n.am-pill[data-v-b40188b6877e]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-pill.active[data-v-b40188b6877e] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n  font-weight: 630;\n}\n.am-library-actions[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-empty-box[data-v-b40188b6877e] {\n  margin-top: 28px;\n  padding: 52px 24px;\n  border-radius: 18px;\n  border: 1px dashed var(--am-border-strong);\n  background: var(--am-surface);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  gap: 10px;\n  color: var(--am-fg-secondary);\n}\n.am-empty-box h3[data-v-b40188b6877e] {\n  margin: 4px 0 0;\n  font-size: 16.5px;\n  font-weight: 670;\n  color: var(--am-fg);\n}\n.am-empty-box p[data-v-b40188b6877e] {\n  margin: 0;\n  max-width: 460px;\n  font-size: 13px;\n  line-height: 1.55;\n}\n.am-spotlight-header[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  margin-bottom: 18px;\n}\n.am-spotlight-capsule[data-v-b40188b6877e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n  max-width: 520px;\n  height: 40px;\n  padding: 0 6px 0 13px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-spotlight-capsule[data-v-b40188b6877e]:focus-within {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-spotlight-icon[data-v-b40188b6877e] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-spotlight-input[data-v-b40188b6877e] {\n  flex: 1;\n  min-width: 0;\n  height: 100%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13.2px;\n  padding: 0 10px;\n  outline: none;\n}\n.am-spotlight-input[data-v-b40188b6877e]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-spotlight-clear[data-v-b40188b6877e] {\n  width: 24px;\n  height: 24px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-muted);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  margin-right: 4px;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n.am-spotlight-clear[data-v-b40188b6877e]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-spotlight-submit[data-v-b40188b6877e] {\n  height: 28px;\n  padding: 0 12px;\n  border-radius: 8px;\n  border: 0;\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  flex-shrink: 0;\n  transition: opacity 150ms ease, transform 130ms var(--am-spring);\n}\n.am-spotlight-submit[data-v-b40188b6877e]:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n.am-spotlight-submit[data-v-b40188b6877e]:not(:disabled):active {\n  transform: scale(0.96);\n}\n.am-search-summary-bar[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n.am-text-btn[data-v-b40188b6877e] {\n  border: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  cursor: pointer;\n  padding: 4px 6px;\n  border-radius: 6px;\n}\n.am-text-btn[data-v-b40188b6877e]:hover {\n  background: var(--am-accent-soft);\n}\n.am-nowplaying-card[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 14px 18px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  flex-wrap: wrap;\n}\n.am-nowplaying-left[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 14px;\n  min-width: 0;\n}\n.am-nowplaying-art[data-v-b40188b6877e] {\n  width: 54px;\n  height: 54px;\n  border-radius: 11px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow);\n}\n.am-nowplaying-art.fallback[data-v-b40188b6877e] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-nowplaying-meta[data-v-b40188b6877e] {\n  min-width: 0;\n}\n.am-nowplaying-eyebrow[data-v-b40188b6877e] {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n  font-weight: 650;\n  color: var(--am-accent);\n}\n.am-nowplaying-title[data-v-b40188b6877e] {\n  margin-top: 2px;\n  font-size: 15px;\n  font-weight: 680;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-sub[data-v-b40188b6877e] {\n  margin-top: 1px;\n  font-size: 12.2px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-actions[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-detail-page[data-v-b40188b6877e] {\n  display: flex;\n  flex-direction: column;\n}\n.am-breadcrumb-bar[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 14px;\n}\n.am-back-pill[data-v-b40188b6877e] {\n  height: 32px;\n  padding: 0 12px 0 9px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition:\n    background-color 160ms ease,\n    border-color 160ms ease,\n    transform 130ms var(--am-spring);\n}\n.am-back-pill[data-v-b40188b6877e]:hover {\n  background: var(--am-surface-hover);\n  border-color: var(--am-border-strong);\n}\n.am-back-pill[data-v-b40188b6877e]:active {\n  transform: scale(0.97);\n}\n.am-crumb-root[data-v-b40188b6877e] {\n  height: 32px;\n  padding: 0 10px;\n  border-radius: 999px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.2px;\n  cursor: pointer;\n}\n.am-crumb-root[data-v-b40188b6877e]:hover {\n  color: var(--am-fg);\n  background: var(--am-surface-hover);\n}\n.am-editorial-hero[data-v-b40188b6877e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 28px;\n  padding: 22px 24px;\n  border-radius: 20px;\n  overflow: hidden;\n  background: var(--am-surface);\n  border: 1px solid var(--am-hairline);\n}\n.am-editorial-glow[data-v-b40188b6877e] {\n  position: absolute;\n  inset: -30%;\n  background-size: cover;\n  background-position: center;\n  filter: blur(56px) saturate(170%);\n  opacity: 0.18;\n  pointer-events: none;\n  z-index: 0;\n}\n@media (max-width: 640px) {\n  .am-editorial-hero[data-v-b40188b6877e] {\n    flex-direction: column;\n    align-items: flex-start;\n    gap: 18px;\n  }\n}\n.am-editorial-art[data-v-b40188b6877e] {\n  position: relative;\n  z-index: 1;\n  width: 152px;\n  height: 152px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-editorial-art.artist[data-v-b40188b6877e] {\n  border-radius: 50%;\n}\n.am-editorial-art.album[data-v-b40188b6877e] {\n  border-radius: 16px;\n}\n.am-editorial-copy[data-v-b40188b6877e] {\n  position: relative;\n  z-index: 1;\n  flex: 1;\n  min-width: 0;\n}\n.am-editorial-eyebrow[data-v-b40188b6877e] {\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  color: var(--am-accent);\n}\n.am-editorial-title[data-v-b40188b6877e] {\n  margin: 5px 0 7px;\n  font-size: 30px;\n  font-weight: 780;\n  letter-spacing: -0.028em;\n  color: var(--am-fg);\n  line-height: 1.18;\n}\n.am-editorial-meta[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 4px;\n  font-size: 13px;\n  font-weight: 520;\n  color: var(--am-fg-secondary);\n}\n.am-author-link[data-v-b40188b6877e] {\n  border: 0;\n  padding: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-weight: 620;\n  cursor: pointer;\n}\n.am-author-link[data-v-b40188b6877e]:hover {\n  text-decoration: underline;\n}\n.am-editorial-bio[data-v-b40188b6877e] {\n  margin: 10px 0 0;\n  max-width: 780px;\n  font-size: 12.6px;\n  line-height: 1.58;\n  color: var(--am-fg-secondary);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  cursor: pointer;\n}\n.am-editorial-bio.expanded[data-v-b40188b6877e] {\n  display: block;\n  -webkit-line-clamp: unset;\n}\n.am-editorial-actions[data-v-b40188b6877e] {\n  margin-top: 16px;\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.am-album-tracklist[data-v-b40188b6877e] {\n  margin-top: 20px;\n  display: flex;\n  flex-direction: column;\n}\n.am-artist-grid[data-v-b40188b6877e] {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));\n  gap: 20px 16px;\n}\n.am-artist-circle-card[data-v-b40188b6877e] {\n  border: 0;\n  background: transparent;\n  padding: 10px 8px;\n  border-radius: 16px;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  cursor: pointer;\n  color: var(--am-fg);\n  font: inherit;\n  transition: background-color 180ms var(--am-spring), transform 200ms var(--am-spring);\n}\n.am-artist-circle-card[data-v-b40188b6877e]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-2px);\n}\n.am-artist-circle-card img[data-v-b40188b6877e] {\n  width: 102px;\n  height: 102px;\n  border-radius: 50%;\n  object-fit: cover;\n  box-shadow: var(--am-cover-shadow);\n  margin-bottom: 10px;\n  transition: transform 240ms var(--am-spring);\n}\n.am-artist-circle-card:hover img[data-v-b40188b6877e] {\n  transform: scale(1.045);\n}\n.am-artist-cname[data-v-b40188b6877e] {\n  font-size: 13.5px;\n  font-weight: 620;\n}\n.am-artist-csub[data-v-b40188b6877e] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n}\n.am-settings-panel[data-v-b40188b6877e] {\n  max-width: 780px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  padding: 4px 20px;\n}\n.am-setting-row[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 16px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-setting-row.last[data-v-b40188b6877e] {\n  border-bottom: 0;\n}\n.am-setting-title[data-v-b40188b6877e] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-setting-desc[data-v-b40188b6877e] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-modal-option-row[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 12px 14px;\n  border-radius: 12px;\n  background: var(--am-muted-surface);\n  cursor: pointer;\n}\n.am-push-studio[data-v-b40188b6877e] {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);\n  gap: 12px;\n  align-items: stretch;\n}\n@media (max-width: 580px) {\n  .am-push-studio[data-v-b40188b6877e] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-push-arrow[data-v-b40188b6877e] {\n    display: none;\n  }\n}\n.am-push-col[data-v-b40188b6877e] {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.am-push-col-title[data-v-b40188b6877e] {\n  font-size: 12px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 8px;\n}\n.am-push-arrow[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n  padding-top: 24px;\n}\n.am-pick-list[data-v-b40188b6877e] {\n  height: 220px;\n  overflow-y: auto;\n  border-radius: 11px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  padding: 4px;\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n.am-pick-item[data-v-b40188b6877e] {\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  padding: 8px 10px;\n  border-radius: 8px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n.am-pick-item[data-v-b40188b6877e]:hover {\n  background: var(--am-surface-hover);\n}\n.am-pick-item.selected[data-v-b40188b6877e] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-pick-main[data-v-b40188b6877e] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-pick-name[data-v-b40188b6877e] {\n  font-size: 12.5px;\n  font-weight: 580;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-pick-sub[data-v-b40188b6877e] {\n  font-size: 11px;\n  opacity: 0.75;\n  margin-top: 1px;\n}\n.am-pick-check[data-v-b40188b6877e] {\n  flex-shrink: 0;\n}\n.am-pick-empty[data-v-b40188b6877e] {\n  padding: 32px 12px;\n  text-align: center;\n  font-size: 12px;\n  color: var(--am-fg-muted);\n}\n.am-scrobble-strip[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 13px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-scrobble-left[data-v-b40188b6877e] {\n  display: flex;\n  align-items: flex-start;\n  gap: 11px;\n  min-width: 0;\n}\n.am-scrobble-dot[data-v-b40188b6877e] {\n  width: 9px;\n  height: 9px;\n  border-radius: 999px;\n  margin-top: 5px;\n  flex-shrink: 0;\n  background: var(--am-fg-muted);\n  opacity: 0.45;\n  transition:\n    background-color 180ms ease,\n    box-shadow 180ms ease,\n    opacity 180ms ease;\n}\n.am-scrobble-dot.active[data-v-b40188b6877e] {\n  background: var(--am-accent);\n  opacity: 1;\n  box-shadow: 0 0 0 4px var(--am-accent-soft);\n}\n.am-scrobble-copy[data-v-b40188b6877e] {\n  min-width: 0;\n}\n.am-scrobble-title[data-v-b40188b6877e] {\n  font-size: 13px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-scrobble-sub[data-v-b40188b6877e] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-scrobble-right[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-shrink: 0;\n}\n.am-replay-bento[data-v-b40188b6877e] {\n  margin-top: 14px;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n}\n@media (max-width: 580px) {\n  .am-replay-bento[data-v-b40188b6877e] {\n    grid-template-columns: 1fr;\n  }\n}\n.am-replay-card[data-v-b40188b6877e] {\n  padding: 15px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;\n}\n.am-replay-card.highlight[data-v-b40188b6877e] {\n  background:\n    linear-gradient(\n      145deg,\n      var(--am-accent-soft),\n      var(--am-surface-solid) 68%);\n  border-color: color-mix(in srgb, var(--am-accent) 28%, var(--am-border));\n}\n.am-replay-card-head[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11.5px;\n  font-weight: 590;\n  color: var(--am-fg-secondary);\n}\n.am-replay-card.highlight .am-replay-card-head[data-v-b40188b6877e] {\n  color: var(--am-accent);\n}\n.am-replay-value[data-v-b40188b6877e] {\n  font-size: 21px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  line-height: 1.2;\n}\n.am-replay-meta[data-v-b40188b6877e] {\n  font-size: 11.5px;\n  line-height: 1.4;\n  color: var(--am-fg-muted);\n}\n.am-replay-chart-card[data-v-b40188b6877e] {\n  margin-top: 14px;\n  padding: 15px 16px 13px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-replay-chart-head[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-bottom: 12px;\n}\n.am-replay-chart-title[data-v-b40188b6877e] {\n  font-size: 12.5px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-replay-chart-unit[data-v-b40188b6877e] {\n  font-size: 11px;\n  color: var(--am-fg-muted);\n}\n.am-replay-bars[data-v-b40188b6877e] {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 8px;\n  align-items: end;\n}\n.am-replay-bar-col[data-v-b40188b6877e] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.am-replay-bar-num[data-v-b40188b6877e] {\n  font-size: 10.5px;\n  font-weight: 560;\n  color: var(--am-fg-secondary);\n}\n.am-replay-bar-track[data-v-b40188b6877e] {\n  width: 100%;\n  max-width: 24px;\n  height: 64px;\n  border-radius: 7px;\n  background: var(--am-surface-hover);\n  display: flex;\n  align-items: flex-end;\n  overflow: hidden;\n}\n.am-replay-bar-fill[data-v-b40188b6877e] {\n  width: 100%;\n  border-radius: 7px;\n  background: var(--am-accent);\n  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);\n}\n.am-replay-bar-label[data-v-b40188b6877e] {\n  font-size: 10.5px;\n  color: var(--am-fg-muted);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n.am-profile-cards-grid[data-v-b40188b6877e] {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 10px;\n}\n@media (max-width: 560px) {\n  .am-profile-cards-grid[data-v-b40188b6877e] {\n    grid-template-columns: 1fr;\n  }\n}\n.am-profile-archive-card[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  padding: 10px 12px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 150ms ease, transform 150ms ease;\n}\n.am-profile-archive-card[data-v-b40188b6877e]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-1px);\n}\n.am-profile-archive-cover[data-v-b40188b6877e] {\n  width: 42px;\n  height: 42px;\n  border-radius: 9px;\n  object-fit: cover;\n  flex-shrink: 0;\n  background: var(--am-surface-hover);\n}\n.am-profile-archive-cover.fallback[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-profile-archive-info[data-v-b40188b6877e] {\n  flex: 1;\n  min-width: 0;\n}\n.am-profile-archive-title[data-v-b40188b6877e] {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-profile-archive-sub[data-v-b40188b6877e] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-profile-archive-arrow[data-v-b40188b6877e] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-report-list-toolbar[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n.am-report-detail-head[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n.am-crumb-sep[data-v-b40188b6877e] {\n  color: var(--am-fg-muted);\n  font-size: 12px;\n  user-select: none;\n}\n.am-editorial-art.fallback[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-surface-hover);\n  color: var(--am-fg-muted);\n  border: 1px solid var(--am-border);\n}\n.am-editorial-art.favorite-hero[data-v-b40188b6877e] {\n  background:\n    linear-gradient(\n      145deg,\n      #fa233b 0%,\n      #fb5c74 100%);\n  color: #ffffff;\n  border-color: transparent;\n  box-shadow: 0 18px 40px -14px rgba(250, 35, 59, 0.48);\n}\n.am-playlist-toolbar-row[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n  margin-bottom: 12px;\n}\n.am-playlist-filter-box[data-v-b40188b6877e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex: 1;\n  min-width: 210px;\n  max-width: 340px;\n  padding: 6px 11px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  transition: border-color 150ms ease, box-shadow 150ms ease;\n}\n.am-playlist-filter-box[data-v-b40188b6877e]:focus-within {\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-playlist-filter-icon[data-v-b40188b6877e] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-playlist-filter-input[data-v-b40188b6877e] {\n  flex: 1;\n  min-width: 0;\n  border: 0;\n  outline: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n}\n.am-playlist-filter-input[data-v-b40188b6877e]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-playlist-filter-clear[data-v-b40188b6877e] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 18px;\n  height: 18px;\n  border-radius: 999px;\n  border: 0;\n  background: var(--am-surface-hover);\n  color: var(--am-fg-secondary);\n  cursor: pointer;\n}\n.am-playlist-load-more[data-v-b40188b6877e] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 16px 0 6px;\n}\n.am-sync-chip[data-v-b40188b6877e] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 3px 9px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 500;\n  color: var(--am-fg-secondary);\n  background: var(--am-surface-hover);\n}\n.am-sync-chip-dot[data-v-b40188b6877e] {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: #22c55e;\n  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n.am-art-card[data-v-cce54d4ea395] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-cce54d4ea395] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-cce54d4ea395]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-cce54d4ea395] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-cce54d4ea395] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-cce54d4ea395] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-cce54d4ea395] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-cce54d4ea395] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-cce54d4ea395] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-cce54d4ea395] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-cce54d4ea395] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-cce54d4ea395] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-cce54d4ea395],\n.am-art-card:focus-within .am-art-top-actions[data-v-cce54d4ea395] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-cce54d4ea395] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-cce54d4ea395]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-cce54d4ea395]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-cce54d4ea395] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-cce54d4ea395],\n.am-art-card:focus-within .am-art-play[data-v-cce54d4ea395] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-cce54d4ea395]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-cce54d4ea395] {\n  animation: amSpin-cce54d4ea395 0.8s linear infinite;\n}\n@keyframes amSpin-cce54d4ea395 {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-cce54d4ea395] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-cce54d4ea395] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-cce54d4ea395] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active,\n.am-fade-slide-leave-active {\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-push-leave-active,\n.am-nav-pop-enter-active,\n.am-nav-pop-leave-active {\n  transition: opacity 220ms var(--am-spring), transform 240ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.am-track-row[data-v-66830274f17e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-66830274f17e]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-66830274f17e]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-66830274f17e]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-66830274f17e] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-66830274f17e] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-66830274f17e] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-66830274f17e] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-66830274f17e] {\n  opacity: 1;\n}\n.am-track-num[data-v-66830274f17e] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-66830274f17e] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-66830274f17e] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-66830274f17e] {\n  display: block;\n}\n.am-track-body[data-v-66830274f17e] {\n  flex: 1;\n  min-width: 0;\n}\n.am-track-title-line[data-v-66830274f17e] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-66830274f17e] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-66830274f17e] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-66830274f17e] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-66830274f17e]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-66830274f17e] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-66830274f17e],\n.am-track-row:focus-within .am-track-more[data-v-66830274f17e] {\n  opacity: 1;\n}\n.am-track-more[data-v-66830274f17e]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-66830274f17e] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n.ui-modal-backdrop[data-v-5d844ec0461e] {\n  position: fixed;\n  inset: 0;\n  z-index: 60;\n  background: var(--am-backdrop);\n  backdrop-filter: blur(10px);\n  -webkit-backdrop-filter: blur(10px);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n.ui-modal-panel[data-v-5d844ec0461e] {\n  width: 100%;\n  max-width: 520px;\n  max-height: 85vh;\n  display: flex;\n  flex-direction: column;\n  border-radius: 16px;\n  background: var(--am-surface-solid);\n  border: 1px solid var(--am-border-strong);\n  box-shadow: var(--am-modal-shadow);\n  overflow: hidden;\n}\n.ui-modal-head[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 18px 20px 12px;\n}\n.ui-modal-title[data-v-5d844ec0461e] {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 680;\n  letter-spacing: -0.015em;\n  color: var(--am-fg);\n}\n.ui-modal-desc[data-v-5d844ec0461e] {\n  margin: 4px 0 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  line-height: 1.45;\n}\n.ui-modal-close[data-v-5d844ec0461e] {\n  width: 28px;\n  height: 28px;\n  border-radius: 8px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n.ui-modal-close[data-v-5d844ec0461e]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-modal-body[data-v-5d844ec0461e] {\n  padding: 4px 20px 18px;\n  overflow-y: auto;\n}\n.ui-modal-foot[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n  padding: 12px 20px 16px;\n  border-top: 1px solid var(--am-hairline);\n}\n.ui-modal-anim-enter-active[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active[data-v-5d844ec0461e] {\n  transition: opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-active .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active .ui-modal-panel[data-v-5d844ec0461e] {\n  transition: transform 220ms var(--am-spring), opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-from[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to[data-v-5d844ec0461e] {\n  opacity: 0;\n}\n.ui-modal-anim-enter-from .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to .ui-modal-panel[data-v-5d844ec0461e] {\n  transform: scale(0.955) translateY(6px);\n  opacity: 0;\n}\n\n/* <stdin> */\n.am-skel-list[data-v-b78882ef1743] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n.am-skel-row[data-v-b78882ef1743] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  min-width: 0;\n}\n.am-skel-thumb[data-v-b78882ef1743] {\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  flex-shrink: 0;\n}\n.am-skel-num[data-v-b78882ef1743] {\n  width: 26px;\n  height: 14px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-skel-body[data-v-b78882ef1743] {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.am-skel-line[data-v-b78882ef1743] {\n  border-radius: 5px;\n}\n.am-skel-line.title[data-v-b78882ef1743] {\n  height: 13px;\n}\n.am-skel-line.sub[data-v-b78882ef1743] {\n  height: 10px;\n}\n.am-skel-time[data-v-b78882ef1743] {\n  width: 34px;\n  height: 11px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-shimmer[data-v-b78882ef1743] {\n  background: var(--am-muted-surface);\n  animation: amSkelPulse-b78882ef1743 1.35s ease-in-out infinite;\n}\n@keyframes amSkelPulse-b78882ef1743 {\n  0%, 100% {\n    opacity: 0.45;\n  }\n  50% {\n    opacity: 0.88;\n  }\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(MusicHubDrawer_default,bridge);};};
 
 // Visible plugin surface: settings
 const ViewSettingsSurface = /* @ceru-self-contained */ function ViewSettingsSurface(__ceruDeps){
@@ -24746,7 +28175,7 @@ var __ceru_component2 = /* @__PURE__ */ _defineComponent2({
 });
 __ceru_component2.__scopeId = "data-v-a557fa53ea44";
 var SettingsView_default = __ceru_component2;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-settings-card[data-v-a557fa53ea44] {\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  padding: 4px 18px;\n}\n.am-settings-row[data-v-a557fa53ea44] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 15px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-settings-row.last[data-v-a557fa53ea44] {\n  border-bottom: 0;\n}\n.am-settings-copy[data-v-a557fa53ea44] {\n  min-width: 0;\n}\n.am-settings-title[data-v-a557fa53ea44] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-settings-desc[data-v-a557fa53ea44] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active,\n.am-fade-slide-leave-active {\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-push-leave-active,\n.am-nav-pop-enter-active,\n.am-nav-pop-leave-active {\n  transition: opacity 220ms var(--am-spring), transform 240ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(SettingsView_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-settings-card[data-v-a557fa53ea44] {\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  padding: 4px 18px;\n}\n.am-settings-row[data-v-a557fa53ea44] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 15px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-settings-row.last[data-v-a557fa53ea44] {\n  border-bottom: 0;\n}\n.am-settings-copy[data-v-a557fa53ea44] {\n  min-width: 0;\n}\n.am-settings-title[data-v-a557fa53ea44] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-settings-desc[data-v-a557fa53ea44] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active,\n.am-fade-slide-leave-active {\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-push-leave-active,\n.am-nav-pop-enter-active,\n.am-nav-pop-leave-active {\n  transition: opacity 220ms var(--am-spring), transform 240ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(SettingsView_default,bridge);};};
 
 const surfaces = {
 "login": ViewLoginSurface,
