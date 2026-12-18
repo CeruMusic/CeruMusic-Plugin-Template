@@ -24,15 +24,15 @@
 
 - **请求权限**：
   - `network.request`：访问 `u.y.qq.com`、`c.y.qq.com`、`y.qq.com`、`ptlogin2.qq.com`、`open.weixin.qq.com`、`stat6.y.qq.com`、`y.gtimg.cn` 及 `*.qqmusic.qq.com` 音频流节点。
-  - `credentials.use`：仅限向 `https://u.y.qq.com` 与 `https://stat6.y.qq.com` 附加宿主账号保险箱中的所选账号凭据。
+  - `credentials.use`：仅限向 `https://u.y.qq.com` 附加宿主账号保险箱中的所选账号凭据。
   - `streams.transform`：在插件沙盒内实时解密加密无损与母带音频流。
   - `player.control` / `player.read`：发起推荐与电台播放，读取播放进度用于电台自动续歌和听歌时长回传。
   - `library.read` / `library.write` / `library.delete` / `library.intercept`（可选权限）：用于红心实时拦截同步及澜音歌单与 QQ 歌单双向同步。
-- **账号与数据存储**：用户使用自己的 QQ 或微信账号扫码（或粘贴个人 Cookie）登录；敏感凭据仅保存在澜音宿主加密账号保险箱中，插件本地隔离存储仅保存界面开关偏好与非敏感会话元数据，不包含任何内置账号、API Key 或私钥。
+- **账号与数据存储**：用户使用自己的 QQ 或微信账号扫码（或粘贴个人 Cookie）登录；敏感凭据仅保存在澜音宿主加密账号保险箱中，插件本地隔离存储仅保存界面开关偏好、非敏感会话元数据与最近播放曲目缓存，不包含任何内置账号、API Key 或私钥。
 
 ## 验证记录与反馈
 
-- **已执行验证**：在 Node.js 22 环境下通过 `npm run check:compat`、`npm run typecheck`、`npm run build`、`npm run validate` 及 `npm test`（7 项沙盒契约、回归与真实接口联调测试全部通过，覆盖条件挂载、歌单/榜单/搜索/QRC 歌词、超清原图封面、QMCv2 随机偏移流解密、听歌时长上报与秒级单位换算、收藏游标与本地歌单曲目数探测）；并通过本仓库 `npm test` 静态索引校验。
+- **已执行验证**：在 Node.js 22 环境下通过 `npm run check:compat`、`npm run typecheck`、`npm run build`、`npm run validate` 及 `npm test`（8 项沙盒契约、回归与真实接口联调测试全部通过，覆盖条件挂载、歌单/榜单/搜索/QRC 歌词、超清原图封面、QMCv2 随机偏移流解密、在听状态同步与听歌时长上报、秒级单位换算、重启后最近播放持久化、收藏游标与本地歌单曲目数探测）；并通过本仓库 `npm test` 静态索引校验。
 - **未覆盖范围**：CI 仅执行静态制品与索引校验；真实会员账号扫码登录与 SVIP 母带授权依赖用户在目标桌面端使用个人账号验收。
 - **作者与许可**：作者 `CeruMusic` · `MIT` 许可证 · 第三方开源声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 - **源码与问题反馈**：[timeshiftsauce/ceru-qqaccount-music](https://github.com/timeshiftsauce/ceru-qqaccount-music)（Issues 反馈：`https://github.com/timeshiftsauce/ceru-qqaccount-music/issues`）。

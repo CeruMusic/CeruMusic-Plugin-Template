@@ -27,7 +27,7 @@
         "name": "music",
         "hue": 152
       },
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "澜音 v3 QQ音乐插件（音源 tx）：支持 QQ/微信扫码与自动续期、现在就听推荐与私人漫游电台、64+ 分类歌单广场、巅峰榜、8 档音质与 QMCv2 母带流解密、QRC 逐字歌词、超清原图封面、红心/歌单双向同步、听歌时长回传与听歌报告及小酱 AI 工具",
       "author": "CeruMusic",
       "license": "MIT",
@@ -36,7 +36,7 @@
       "entry": "plugin.js",
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/ceru.qq-account/plugin.js",
-      "sha256": "ce9b441d7ed06ca05537c67c6b9340a44cfaa8e4714922c2f79e8cd6def8873c"
+      "sha256": "3d5497e8b57dc9bdd1ad5b02691a9580bd9325ad63979754429106a79b08993c"
     },
     {
       "id": "ceru.traditional-lyrics",
