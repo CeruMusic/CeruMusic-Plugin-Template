@@ -48,12 +48,14 @@
 
 ## 验证记录与反馈
 
+- **2.0.2 更新**：
+  - 为 `.am-viewport`、`.am-page-inner`、`.am-tab-body` 与 `TrackRow` 的 `.am-track-body` 增加 `contain: inline-size` 固有行内尺寸隔离，彻底阻断长单行曲目/歌手/专辑名的 `min-content` 宽度跨 ShadowRoot 冒泡撑开澜音宿主 `HomeLayout` 右侧 `<t-layout style="flex: 1">`（默认 `min-width: auto`）导致的整窗横向溢出与右上角标题栏被顶出视口问题。
 - **2.0.1 更新**：
-  - 修复切换至「听歌报告」标签页时的横向滚动与溢出问题：三列统计卡片与热度柱状图改为等宽响应式 `grid`（`minmax(0, 1fr)`）并补齐 `min-width: 0` / `overflow-x: clip` 容器约束，已在 `760px` / `1102px` / `1440px` 视口下验证零横向溢出。
-  - 完善全权限拒绝提示与登录防误导机制：登录打开时若 `wy.credential` 已被拒绝，立刻弹出原生 warning toast 并更新弹窗提示；扫码/Cookie 登录完成前与所有 Vault 请求前显式校验 `wy.credential`（并兜底捕获宿主 `未授权此来源使用账号凭据` 异常），避免静默失败或绕过权限；`wy.network`、`wy.player.control`、`wy.player.read`、`wy.library.read`、`wy.library.write`、`wy.library.delete` 均补齐中文权限名与「设置 → 插件管理 → 网易云音乐 → 权限管理」指引 toast（按权限键 15s 节流，交互触发即时提示）。
-- **制品摘要**：`sha256:4574730052c4695d22fc4fbf7d879b730b7a387d2e93c215510bea0c0b250f7f`（`792,625` bytes，`codeDigest: sha256:714d4a83f7cb9e31511f75a597eb7938088b15405d352bd236a2057bdea27290`，Ed25519 签名 `verified-trusted`）。
+  - 三列统计卡片与热度柱状图改为等宽响应式 `grid`（`minmax(0, 1fr)`）并补齐 `min-width: 0` / `overflow-x: clip` 容器约束。
+  - 完善全权限拒绝提示与登录防误导机制：登录打开时若 `wy.credential` 已被拒绝，立刻弹出原生 warning toast 并更新弹窗提示；扫码/Cookie 登录完成前与所有 Vault 请求前显式校验 `wy.credential`（并兜底捕获宿主 `未授权此来源使用账号凭据` 异常）；全部 8 项权限补齐中文权限名与「设置 → 插件管理 → 网易云音乐 → 权限管理」指引 toast。
+- **制品摘要**：`sha256:d3832df35fcafcee941c6471e812eecd6708060eae78647292c778fb8d2d140a`（`793,024` bytes，`codeDigest: sha256:859643b581e83a4045943fd20965cef3188ffbf442b635feb96baa92873d961c`，Ed25519 签名 `verified-trusted`）。
 - **已执行验证**：
-  - 源码工程：`npm run check:compat`、`npm run typecheck`、`npm run build`、`ceru-plugin sign`、`ceru-plugin validate --trusted-key`（`signature: "verified-trusted"`、`personalized: false`、`migrationWarnings: []`）、`npm test`（`9/9` 全部通过，含新增权限拒绝提示与报告页布局守卫测试）及 Chromium 多视口（`760`/`1102`/`1440px`）零横向溢出验证。
+  - 源码工程：`npm run check:compat`、`npm run typecheck`、`npm run build`、`ceru-plugin sign`、`ceru-plugin validate --trusted-key`（`signature: "verified-trusted"`、`personalized: false`、`migrationWarnings: []`）、`npm test`（`9/9` 全部通过）及真实 TDesign Flex 宿主布局挂载 `ViewHubSurface` 全标签页（`library` / `report` / `explore` / `settings`，`760`/`1102`/`1440px`）零宿主撑宽与零横向溢出验证。
   - 本目录仓库：`npm test -- --write-index` 与 `npm test` 静态索引校验通过。
 - **未覆盖范围**：CI 仅执行静态制品与索引校验；真实个人账号红心写入、权限切换与会员音质解析需用户在目标桌面端使用本人账号验收。
 - **作者与许可**：作者 `CeruMusic` · `MIT` 许可证 · 第三方开源声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。

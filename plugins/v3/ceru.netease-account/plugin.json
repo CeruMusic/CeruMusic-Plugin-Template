@@ -6,7 +6,7 @@
     "name": "user-circle",
     "hue": 354
   },
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "澜音 v3 网易云音乐全功能插件（音源 ID: wy）：支持扫码与 Cookie 登录、现在就听与私人 FM/心动模式/相似漫游、5 大维度 70+ 歌单分类与精品歌单、排行榜、8 档音质与个人云盘播放、YRC 逐字歌词与超清封面、红心/歌单双向同步、听歌打卡与听歌报告及小酱 AI 工具。",
   "author": "CeruMusic",
   "license": "MIT",
