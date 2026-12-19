@@ -48,14 +48,15 @@
 
 ## 验证记录与反馈
 
-- **2.0.2 更新**：
-  - 为 `.am-viewport`、`.am-page-inner`、`.am-tab-body` 与 `TrackRow` 的 `.am-track-body` 增加 `contain: inline-size` 固有行内尺寸隔离，彻底阻断长单行曲目/歌手/专辑名的 `min-content` 宽度跨 ShadowRoot 冒泡撑开澜音宿主 `HomeLayout` 右侧 `<t-layout style="flex: 1">`（默认 `min-width: auto`）导致的整窗横向溢出与右上角标题栏被顶出视口问题。
-- **2.0.1 更新**：
-  - 三列统计卡片与热度柱状图改为等宽响应式 `grid`（`minmax(0, 1fr)`）并补齐 `min-width: 0` / `overflow-x: clip` 容器约束。
-  - 完善全权限拒绝提示与登录防误导机制：登录打开时若 `wy.credential` 已被拒绝，立刻弹出原生 warning toast 并更新弹窗提示；扫码/Cookie 登录完成前与所有 Vault 请求前显式校验 `wy.credential`（并兜底捕获宿主 `未授权此来源使用账号凭据` 异常）；全部 8 项权限补齐中文权限名与「设置 → 插件管理 → 网易云音乐 → 权限管理」指引 toast。
-- **制品摘要**：`sha256:d3832df35fcafcee941c6471e812eecd6708060eae78647292c778fb8d2d140a`（`793,024` bytes，`codeDigest: sha256:859643b581e83a4045943fd20965cef3188ffbf442b635feb96baa92873d961c`，Ed25519 签名 `verified-trusted`）。
+- **2.0.4 更新（无需更新桌面宿主即可生效）**：
+  - **纯插件侧兼容旧版宿主的已过期同账号重登冲突**：针对未更新的旧版澜音桌面端（旧宿主在「添加账号」时也会把 `expired: true` 的历史条目纳入 `platformId` 查重并吞错报 `无法添加账号，请确认账号资料或是否已登录`），在 `bindSessionToConnection` 中通过 `ctx.accounts.current` 与 `ctx.credentials.get` 自动识别失效历史条目，清理插件侧失效会话并为新连接隔离 `boundPlatformId`（内部接口调用仍保持纯数字网易云 `userId`，原地 `renew` 与活跃账号防重保持不变），无需先退出或更新宿主即可直接扫码/Cookie 重登；同时清洗 RFC 6265 ASCII Cookie 键名与 HTTPS 头像地址。
+  - **ShadowRoot `:host` 自隔离加固**：在 `apple-shadcn.css` 的 `:host` 根节点直接声明 `contain: inline-size; overflow-x: clip; max-width: 100%; min-width: 0`，确保在未更新 `HomeLayout` 的旧版宿主上同样 100% 阻断横向撑宽。
+  - **修复软件重启后误掉登录 & 支持云盘/歌单曲目触底自动加载**（含 `2.0.3` 改进）：`accounts.validate` 改为单请求静默无损校验（启动超时、离线、`5xx`、`-460` 或权限未授予均不误判失效，仅明确 `301`/`302` 或 `200` 空账号时标记失效）；个人云盘与二级歌单详情接入 `IntersectionObserver` + 滚动距离双保险触底自动加载。
+- **2.0.2 / 2.0.1 更新**：
+  - 为 `.am-viewport`、`.am-page-inner`、`.am-tab-body` 与 `.am-track-body` 增加 `contain: inline-size`；听歌报告三列卡片与热度柱状图改为自适应 `grid`；补齐全部 8 项权限中文缺失提示与开启指引 toast。
+- **制品摘要**：`sha256:5cadebf843e7bd8290a7f0152f742d30adb8115654ec7cd90a0bf8c2b210893c`（`807,009` bytes，`codeDigest: sha256:ba983f5dafa2a0ab9f45ec601d4783f5e7ad84114083471a4d6769c24eec97e5`，Ed25519 签名 `verified-trusted`）。
 - **已执行验证**：
-  - 源码工程：`npm run check:compat`、`npm run typecheck`、`npm run build`、`ceru-plugin sign`、`ceru-plugin validate --trusted-key`（`signature: "verified-trusted"`、`personalized: false`、`migrationWarnings: []`）、`npm test`（`9/9` 全部通过）及真实 TDesign Flex 宿主布局挂载 `ViewHubSurface` 全标签页（`library` / `report` / `explore` / `settings`，`760`/`1102`/`1440px`）零宿主撑宽与零横向溢出验证。
+  - 源码工程：`npm run check:compat`、`npm run typecheck`、`npm run build`、`ceru-plugin sign`、`ceru-plugin validate --trusted-key`（`signature: "verified-trusted"`、`personalized: false`、`migrationWarnings: []`）与 `npm test`（`11/11` 全部通过）。
   - 本目录仓库：`npm test -- --write-index` 与 `npm test` 静态索引校验通过。
 - **未覆盖范围**：CI 仅执行静态制品与索引校验；真实个人账号红心写入、权限切换与会员音质解析需用户在目标桌面端使用本人账号验收。
 - **作者与许可**：作者 `CeruMusic` · `MIT` 许可证 · 第三方开源声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
