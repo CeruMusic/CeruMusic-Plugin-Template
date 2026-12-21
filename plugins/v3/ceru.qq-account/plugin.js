@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "ceru.qq-account",
   name: "QQ音乐",
-  version: "1.0.5",
+  version: "1.0.6",
   author: "CeruMusic",
   license: "MIT",
   description: "澜音 v3 QQ音乐全功能插件（音源 ID: tx）：支持 QQ/微信扫码与 Cookie 登录自动续期、Apple Music 风格「现在就听」推荐与私人漫游电台、6 大维度 64+ 歌单分类广场、巅峰榜排行榜、搜索与分类联想、8 档音质与 QMCv2 臻品母带实时流解密、QRC 逐字歌词/译文/罗马音、热门/最新评论、红心与歌单双向同步、歌手/专辑中心及小酱 AI 扩展工具。",
@@ -342,6 +342,14 @@ exports.manifest = {
       {
         id: "settings.state",
         title: "读取插件偏好设置"
+      },
+      {
+        id: "ui.toast",
+        title: "显示桌面端原生提示通知"
+      },
+      {
+        id: "auth.openRelogin",
+        title: "打开 QQ音乐重新登录窗口"
       }
     ],
     aiTools: [
@@ -9298,6 +9306,17 @@ const __ceru_entry = (() => {
     LIBRARY_DELETE: "tx.library.delete",
     LIBRARY_INTERCEPT: "tx.library.intercept"
   };
+  var PERMISSION_LABELS = {
+    [PERMISSION_KEYS.NETWORK]: "网络访问",
+    [PERMISSION_KEYS.CREDENTIAL]: "账号凭据",
+    [PERMISSION_KEYS.STREAM]: "高解析加密音频流实时解密",
+    [PERMISSION_KEYS.PLAYER_CONTROL]: "播放控制与队列更新",
+    [PERMISSION_KEYS.PLAYER_READ]: "读取播放状态与听歌打卡",
+    [PERMISSION_KEYS.LIBRARY_READ]: "读取本地歌单与收藏",
+    [PERMISSION_KEYS.LIBRARY_WRITE]: "写入或同步本地歌单与收藏",
+    [PERMISSION_KEYS.LIBRARY_DELETE]: "清理本地歌单过期曲目",
+    [PERMISSION_KEYS.LIBRARY_INTERCEPT]: "拦截红心操作同步至 QQ音乐"
+  };
   var QUALITIES = [
     "128k",
     "192k",
@@ -11848,7 +11867,10 @@ const __ceru_entry = (() => {
       this.upstreamCode = upstreamCode;
     }
   };
-  var AUTH_EXPIRED_CODES = /* @__PURE__ */ new Set([1e3, 104400, 104401]);
+  var STORAGE_DEVICE_IDS_KEY = "tx.deviceIds.v1";
+  var PERMISSION_TOAST_COOLDOWN_MS = 15e3;
+  var CREDENTIAL_AUTH_ERROR_RE = /未授权此来源使用账号凭据|账号授权已撤销|此功能尚未获得授权/;
+  var AUTH_EXPIRED_CODES = /* @__PURE__ */ new Set([1e3, 1002, 104400, 104401]);
   var RATE_LIMIT_CODES = /* @__PURE__ */ new Set([2e3, 2001, 7e5, 104604]);
   function convertBooleansToInts(value) {
     if (typeof value === "boolean") return value ? 1 : 0;
@@ -11862,17 +11884,23 @@ const __ceru_entry = (() => {
     }
     return value;
   }
+  function sanitizeCookieTokenValue(raw) {
+    return String(raw ?? "").replace(/[^\x21-\x7e]/g, "").replace(/[;,\\"]/g, "").trim();
+  }
   function buildSessionCookie(session) {
-    const cleanUin = String(session.uin).replace(/^o+/i, "").trim();
+    const cleanUin = sanitizeCookieTokenValue(String(session.uin).replace(/^o+/i, ""));
+    const cleanKey = sanitizeCookieTokenValue(session.musickey);
+    const loginType = session.loginType || (cleanKey.startsWith("W_X") ? 1 : 2);
     const parts = [
       `uin=o${cleanUin}`,
       `qqmusic_uin=${cleanUin}`,
-      `qm_keyst=${session.musickey}`,
-      `qqmusic_key=${session.musickey}`,
-      `tmeLoginType=${session.loginType || (session.musickey.startsWith("W_X") ? 1 : 2)}`
+      `qm_keyst=${cleanKey}`,
+      `qqmusic_key=${cleanKey}`,
+      `tmeLoginType=${loginType}`
     ];
-    if (session.encryptUin) {
-      parts.push(`euin=${session.encryptUin}`);
+    const cleanEuin = sanitizeCookieTokenValue(session.encryptUin);
+    if (cleanEuin) {
+      parts.push(`euin=${cleanEuin}`);
     }
     return parts.join("; ");
   }
@@ -11887,7 +11915,30 @@ const __ceru_entry = (() => {
     openUdid;
     qimei36;
     guid;
-    networkDeniedLogged = false;
+    loaded = false;
+    lastPermissionToastAt = /* @__PURE__ */ new Map();
+    async ensureLoaded() {
+      if (this.loaded) return;
+      this.loaded = true;
+      try {
+        const saved = await this.ctx.storage.get(STORAGE_DEVICE_IDS_KEY);
+        if (saved && typeof saved.openUdid === "string" && /^[0-9a-f]{24,64}$/i.test(saved.openUdid) && typeof saved.qimei36 === "string" && /^[0-9a-f]{24,64}$/i.test(saved.qimei36) && typeof saved.guid === "string" && /^[0-9a-f]{24,64}$/i.test(saved.guid)) {
+          this.openUdid = saved.openUdid;
+          this.qimei36 = saved.qimei36;
+          this.guid = saved.guid;
+          return;
+        }
+        await this.ctx.storage.set(STORAGE_DEVICE_IDS_KEY, {
+          openUdid: this.openUdid,
+          qimei36: this.qimei36,
+          guid: this.guid
+        });
+      } catch (err2) {
+        this.ctx.log?.debug?.("[client] 读取持久化设备标识失败，使用当前会话随机标识", {
+          message: err2 instanceof Error ? err2.message : String(err2)
+        });
+      }
+    }
     getDeviceGuid() {
       return this.guid;
     }
@@ -11898,9 +11949,37 @@ const __ceru_entry = (() => {
         guid: this.guid
       };
     }
-    async ensurePermission(key, operation, required = true) {
+    log(level, message, details) {
+      this.ctx.log?.[level]?.(message, details);
+    }
+    formatPermissionMessage(key, contextLabel) {
+      const label = PERMISSION_LABELS[key] || key;
+      const actionHint = contextLabel ? `，无法${contextLabel}` : "";
+      return `未开启「${label}」权限${actionHint}。请前往「设置 → 插件管理 → QQ音乐 → 权限管理」手动开启后重试`;
+    }
+    notifyPermissionMissing(key, contextLabel, options) {
+      const message = this.formatPermissionMessage(key, contextLabel);
+      const now = Date.now();
+      const lastAt = this.lastPermissionToastAt.get(key) || 0;
+      if (options?.force || now - lastAt >= PERMISSION_TOAST_COOLDOWN_MS) {
+        this.lastPermissionToastAt.set(key, now);
+        this.ctx.log?.warn?.("[perm] 插件权限未开启", {
+          key,
+          label: PERMISSION_LABELS[key] || key,
+          context: contextLabel || ""
+        });
+        if (this.ctx.ui && typeof this.ctx.ui.toast === "function") {
+          void this.ctx.ui.toast({ level: "warning", message }).catch(() => {
+          });
+        }
+      }
+      return message;
+    }
+    async ensurePermission(key, operation, requiredOrOptions = true, explicitOptions) {
+      const options = typeof requiredOrOptions === "object" && requiredOrOptions !== null ? requiredOrOptions : explicitOptions;
+      const required = typeof requiredOrOptions === "boolean" ? requiredOrOptions : requiredOrOptions?.notifyOnDenied !== false;
       let { status } = await this.ctx.permissions.query({ key });
-      if (status === "prompt") {
+      if (status === "prompt" && !options?.skipPrompt) {
         const grant = await this.ctx.permissions.request({
           key,
           intent: operation?.userIntent
@@ -11908,21 +11987,22 @@ const __ceru_entry = (() => {
         status = grant.status;
       }
       if (status !== "granted") {
+        const message = (required || options?.notifyOnDenied) && !options?.silentToast ? this.notifyPermissionMissing(key, options?.contextLabel, {
+          force: options?.forceToast
+        }) : this.formatPermissionMessage(key, options?.contextLabel);
         if (required) {
-          if (!this.networkDeniedLogged) {
-            this.networkDeniedLogged = true;
-          }
-          throw new QqApiError("PERMISSION_DENIED", `请在插件权限设置中允许「${key}」权限`);
+          throw new QqApiError("PERMISSION_DENIED", message);
         }
         return false;
       }
       return true;
     }
     buildComm(platform, session) {
-      const uin = session?.uin ? String(session.uin).replace(/^o+/i, "") : "0";
+      const uin = session?.uin ? String(session.uin).replace(/^o+/i, "").trim() : "0";
+      const numericUin = Number(uin) || 0;
       const musickey = session?.musickey || "";
       const gtk = musickey ? hash33(musickey, 5381) : 5381;
-      const loginType = session?.loginType || (musickey.startsWith("W_X") ? 1 : 2);
+      const loginType = Number(session?.loginType || (musickey.startsWith("W_X") ? 1 : 2));
       if (platform === "webAnon") {
         return {
           ct: 24,
@@ -11936,9 +12016,9 @@ const __ceru_entry = (() => {
       }
       if (platform === "android") {
         return {
-          ct: "11",
-          cv: "20090008",
-          v: "20090008",
+          ct: 11,
+          cv: 20090008,
+          v: 20090008,
           chid: "10003505",
           tmeAppID: "qqmusic",
           format: "json",
@@ -11949,9 +12029,9 @@ const __ceru_entry = (() => {
           QIMEI36: this.qimei36,
           ...musickey && uin !== "0" ? {
             qq: uin,
-            uin,
+            uin: numericUin || uin,
             authst: musickey,
-            tmeLoginType: String(loginType),
+            tmeLoginType: loginType,
             g_tk: gtk
           } : {}
         };
@@ -12018,8 +12098,23 @@ const __ceru_entry = (() => {
         operation,
         timeoutMs = 12e3
       } = options;
+      const callNames = calls.map((c) => `${c.module}.${c.method}`);
+      const startedAt = Date.now();
       operation.signal.throwIfAborted();
-      await this.ensurePermission(PERMISSION_KEYS.NETWORK, operation, true);
+      await this.ensureLoaded();
+      await this.ensurePermission(PERMISSION_KEYS.NETWORK, operation, true, {
+        contextLabel: options.permissionContext || "连接 QQ音乐服务接口",
+        silentToast: options.silentPermissionToast,
+        skipPrompt: options.skipPermissionPrompt
+      });
+      const hasAccountAuth = Boolean(credential?.kind === "credential" || session?.musickey);
+      if (hasAccountAuth && !options.preLoginVerify) {
+        await this.ensurePermission(PERMISSION_KEYS.CREDENTIAL, operation, true, {
+          contextLabel: options.permissionContext || "使用当前登录账号访问 QQ音乐接口",
+          silentToast: options.silentPermissionToast,
+          skipPrompt: options.skipPermissionPrompt
+        });
+      }
       const envelope = {
         comm: this.buildComm(platform, session)
       };
@@ -12032,7 +12127,10 @@ const __ceru_entry = (() => {
       });
       const bodyText = JSON.stringify(envelope);
       const targetUrl = signed ? `${MUSICS_URL}?_=${Date.now()}&sign=${encodeURIComponent(zzcSign(bodyText))}` : MUSICU_URL;
-      const useVaultCredential = !!credential && !session?.cookieOverridden && await this.ensurePermission(PERMISSION_KEYS.CREDENTIAL, operation, false);
+      const useVaultCredential = Boolean(
+        credential?.kind === "credential" && !session?.cookieOverridden && !options.preLoginVerify
+      );
+      const authMode = useVaultCredential ? "vault" : session?.musickey ? "session-cookie" : "anon";
       const headers = {
         "Content-Type": "application/json; charset=utf-8",
         Referer: QQ_REFERER,
@@ -12057,25 +12155,77 @@ const __ceru_entry = (() => {
             ...useVaultCredential && credential ? { credential } : {}
           });
         } catch (err2) {
+          const errMsg = err2 instanceof Error ? err2.message : String(err2);
+          if (CREDENTIAL_AUTH_ERROR_RE.test(errMsg)) {
+            const contextLabel = options.permissionContext || "使用当前登录账号访问 QQ音乐接口";
+            const message = options.silentPermissionToast ? this.formatPermissionMessage(PERMISSION_KEYS.CREDENTIAL, contextLabel) : this.notifyPermissionMissing(PERMISSION_KEYS.CREDENTIAL, contextLabel);
+            throw new QqApiError("PERMISSION_DENIED", message);
+          }
           if (attempt === 0 && !operation.signal.aborted) {
+            this.ctx.log?.warn?.("[rpc] QQ音乐网络请求异常，准备第 2 次重试", {
+              calls: callNames,
+              platform,
+              authMode,
+              elapsedMs: Date.now() - startedAt,
+              message: errMsg
+            });
             await this.delayMs(350, operation.signal);
             continue;
+          }
+          if (!operation.signal.aborted) {
+            this.ctx.log?.error?.("[rpc] QQ音乐网络请求失败", {
+              calls: callNames,
+              platform,
+              authMode,
+              elapsedMs: Date.now() - startedAt,
+              message: errMsg
+            });
           }
           throw err2;
         }
+        const elapsedMs = Date.now() - startedAt;
         const parsed = this.parseJsonBody(resp.body);
         if (resp.status < 200 || resp.status >= 300 || !parsed) {
           if (attempt === 0 && resp.status >= 500 && !operation.signal.aborted) {
+            this.ctx.log?.warn?.("[rpc] QQ音乐网关返回 5xx，准备重试", {
+              calls: callNames,
+              status: resp.status,
+              elapsedMs
+            });
             await this.delayMs(350, operation.signal);
             continue;
           }
+          this.ctx.log?.error?.("[rpc] QQ音乐服务响应异常", {
+            calls: callNames,
+            platform,
+            authMode,
+            status: resp.status,
+            hasJson: Boolean(parsed),
+            elapsedMs
+          });
           throw new QqApiError("NETWORK_ERROR", `QQ音乐服务响应异常 (HTTP ${resp.status})`);
         }
         const globalCode = Number(parsed.code ?? 0);
         if (AUTH_EXPIRED_CODES.has(globalCode)) {
+          this.ctx.log?.warn?.("[rpc] QQ音乐网关返回登录过期状态码", {
+            calls: callNames,
+            platform,
+            authMode,
+            uin: session?.uin || "",
+            globalCode,
+            elapsedMs
+          });
           throw new QqApiError("AUTH_EXPIRED", "QQ音乐登录状态已过期", globalCode);
         }
         if (RATE_LIMIT_CODES.has(globalCode)) {
+          this.ctx.log?.warn?.("[rpc] QQ音乐网关触发限流/风控状态码", {
+            calls: callNames,
+            platform,
+            authMode,
+            globalCode,
+            attempt: attempt + 1,
+            elapsedMs
+          });
           if (attempt === 0) {
             await this.delayMs(650, operation.signal);
             continue;
@@ -12083,28 +12233,81 @@ const __ceru_entry = (() => {
           throw new QqApiError("RATE_LIMITED", "QQ音乐接口请求过于频繁，请稍后再试", globalCode);
         }
         if (globalCode !== 0) {
+          this.ctx.log?.error?.("[rpc] QQ音乐网关返回非 0 顶层错误码", {
+            calls: callNames,
+            platform,
+            authMode,
+            globalCode,
+            elapsedMs
+          });
           throw new QqApiError("NETWORK_ERROR", `QQ音乐网关返回错误 (${globalCode})`, globalCode);
         }
         let hitRateLimit = false;
+        let rateLimitSubCode = 0;
         const results = [];
+        const subCodes = {};
         for (let idx = 0; idx < calls.length; idx++) {
           const sub = parsed[`req_${idx}`] ?? (calls.length === 1 ? parsed.req : void 0);
           const subCode = Number(sub?.code ?? 0);
+          subCodes[callNames[idx]] = subCode;
           if (AUTH_EXPIRED_CODES.has(subCode)) {
+            this.ctx.log?.warn?.("[rpc] QQ音乐子接口返回登录凭据失效状态码", {
+              call: callNames[idx],
+              platform,
+              authMode,
+              uin: session?.uin || "",
+              subCode,
+              elapsedMs
+            });
             throw new QqApiError("AUTH_EXPIRED", "QQ音乐登录凭据已失效", subCode);
           }
           if (RATE_LIMIT_CODES.has(subCode)) {
             hitRateLimit = true;
+            rateLimitSubCode = subCode;
             break;
+          }
+          if (subCode !== 0) {
+            this.ctx.log?.warn?.("[rpc] QQ音乐子接口返回非 0 业务码", {
+              call: callNames[idx],
+              platform,
+              authMode,
+              subCode,
+              elapsedMs
+            });
           }
           results.push(sub);
         }
         if (hitRateLimit) {
+          this.ctx.log?.warn?.("[rpc] QQ音乐子接口触发限流", {
+            calls: callNames,
+            platform,
+            authMode,
+            subCode: rateLimitSubCode,
+            attempt: attempt + 1,
+            elapsedMs
+          });
           if (attempt === 0 && session?.musickey) {
             await this.delayMs(500, operation.signal);
             continue;
           }
-          throw new QqApiError("RATE_LIMITED", "QQ音乐接口访问繁忙，请稍后重试");
+          throw new QqApiError("RATE_LIMITED", "QQ音乐接口访问繁忙，请稍后重试", rateLimitSubCode);
+        }
+        if (elapsedMs >= 2500) {
+          this.ctx.log?.info?.("[rpc] QQ音乐慢请求完成", {
+            calls: callNames,
+            platform,
+            authMode,
+            subCodes,
+            elapsedMs
+          });
+        } else {
+          this.ctx.log?.debug?.("[rpc] QQ音乐请求完成", {
+            calls: callNames,
+            platform,
+            authMode,
+            subCodes,
+            elapsedMs
+          });
         }
         return results;
       }
@@ -12134,12 +12337,22 @@ const __ceru_entry = (() => {
       try {
         return JSON.parse(cleaned);
       } catch {
+        this.ctx.log?.warn?.("[http] 解析 QQ音乐 JSON 响应失败", {
+          url,
+          previewLen: cleaned.length
+        });
         throw new QqApiError("NETWORK_ERROR", "无法解析 QQ音乐 JSON 响应");
       }
     }
     async getText(url, options) {
       options.operation.signal.throwIfAborted();
+      await this.ensureLoaded();
       await this.ensurePermission(PERMISSION_KEYS.NETWORK, options.operation, true);
+      if (options.session?.musickey) {
+        await this.ensurePermission(PERMISSION_KEYS.CREDENTIAL, options.operation, true, {
+          contextLabel: "携带账号状态访问 QQ音乐页面接口"
+        });
+      }
       const fullUrl = this.appendQuery(url, options.query);
       const headers = {
         Referer: QQ_REFERER,
@@ -12150,6 +12363,7 @@ const __ceru_entry = (() => {
       if (options.session?.musickey && !headers.Cookie) {
         headers.Cookie = buildSessionCookie(options.session);
       }
+      const startedAt = Date.now();
       const resp = await this.ctx.http.request({
         url: fullUrl,
         method: "GET",
@@ -12158,27 +12372,53 @@ const __ceru_entry = (() => {
         operation: options.operation,
         timeoutMs: options.timeoutMs ?? 12e3
       });
+      this.ctx.log?.debug?.("[http] GET 文本请求完成", {
+        url,
+        status: resp.status,
+        elapsedMs: Date.now() - startedAt
+      });
       if (typeof resp.body === "string") return resp.body;
       if (resp.body && typeof resp.body === "object") return JSON.stringify(resp.body);
       return "";
     }
     async rawRequest(options) {
       options.operation.signal.throwIfAborted();
+      await this.ensureLoaded();
       await this.ensurePermission(PERMISSION_KEYS.NETWORK, options.operation, true);
       const fullUrl = this.appendQuery(options.url, options.query);
-      return this.ctx.http.request({
-        url: fullUrl,
-        method: options.method ?? "GET",
-        headers: {
-          "User-Agent": WEB_USER_AGENT,
-          ...options.headers
-        },
-        ...options.body !== void 0 ? { body: options.body } : {},
-        ...options.responseType === "arraybuffer" ? { responseType: "arraybuffer" } : {},
-        permissionKey: PERMISSION_KEYS.NETWORK,
-        operation: options.operation,
-        timeoutMs: options.timeoutMs ?? 15e3
-      });
+      const startedAt = Date.now();
+      try {
+        const resp = await this.ctx.http.request({
+          url: fullUrl,
+          method: options.method ?? "GET",
+          headers: {
+            "User-Agent": WEB_USER_AGENT,
+            ...options.headers
+          },
+          ...options.body !== void 0 ? { body: options.body } : {},
+          ...options.responseType === "arraybuffer" ? { responseType: "arraybuffer" } : {},
+          permissionKey: PERMISSION_KEYS.NETWORK,
+          operation: options.operation,
+          timeoutMs: options.timeoutMs ?? 15e3
+        });
+        this.ctx.log?.debug?.("[http] 原始请求完成", {
+          method: options.method ?? "GET",
+          url: options.url,
+          status: resp.status,
+          elapsedMs: Date.now() - startedAt
+        });
+        return resp;
+      } catch (err2) {
+        if (!options.operation.signal.aborted) {
+          this.ctx.log?.warn?.("[http] 原始请求失败", {
+            method: options.method ?? "GET",
+            url: options.url,
+            elapsedMs: Date.now() - startedAt,
+            message: err2 instanceof Error ? err2.message : String(err2)
+          });
+        }
+        throw err2;
+      }
     }
     appendQuery(baseUrl, query) {
       if (!query) return baseUrl;
@@ -12260,13 +12500,16 @@ const __ceru_entry = (() => {
         encryptUin: String(obj.encryptUin || obj.euin || "").trim(),
         musickey: musickey2,
         loginType: loginType2,
-        refreshKey: obj.refresh_key ? String(obj.refresh_key) : void 0,
-        refreshToken: obj.refresh_token ? String(obj.refresh_token) : void 0,
-        accessToken: obj.access_token ? String(obj.access_token) : void 0,
+        refreshKey: obj.refresh_key || obj.refreshKey ? String(obj.refresh_key || obj.refreshKey) : void 0,
+        refreshToken: obj.refresh_token || obj.refreshToken ? String(obj.refresh_token || obj.refreshToken) : void 0,
+        accessToken: obj.access_token || obj.accessToken ? String(obj.access_token || obj.accessToken) : void 0,
         openid: obj.openid ? String(obj.openid) : void 0,
         unionid: obj.unionid ? String(obj.unionid) : void 0,
+        expiredAt: Number(obj.expired_at ?? obj.expiredAt) || void 0,
+        needRefreshKeyIn: Number(obj.needRefreshKeyIn) || void 0,
         musickeyCreateTime: Number(obj.musickeyCreateTime) || Math.floor(Date.now() / 1e3),
         keyExpiresIn: Number(obj.keyExpiresIn) || 259200,
+        authExpired: false,
         updatedAt: Date.now()
       };
     }
@@ -12288,17 +12531,28 @@ const __ceru_entry = (() => {
       throw new QqApiError("INVALID_INPUT", "未在 Cookie 中找到 qm_keyst 或 qqmusic_key");
     }
     const loginType = Number(map.tmeLoginType) === 1 || musickey.startsWith("W_X") ? 1 : 2;
+    const createTimeRaw = Number(map.psrf_musickey_createtime || 0);
+    const musickeyCreateTime = createTimeRaw > 1e11 ? Math.floor(createTimeRaw / 1e3) : createTimeRaw > 1e9 ? Math.floor(createTimeRaw) : Math.floor(Date.now() / 1e3);
+    const expiredAtRaw = Number(map.psrf_access_token_expiresAt || 0);
     return {
       uin,
       encryptUin: String(map.euin || map.encryptUin || "").trim(),
       musickey,
       loginType,
-      refreshKey: map.qm_refresh_key || map.refresh_key || void 0,
-      musickeyCreateTime: Math.floor(Date.now() / 1e3),
+      refreshKey: map.qm_refresh_key || map.psrf_refresh_key || map.refresh_key || void 0,
+      refreshToken: map.psrf_qqrefresh_token || map.wxrefresh_token || map.refresh_token || void 0,
+      accessToken: map.psrf_qqaccess_token || map.wxaccess_token || map.access_token || void 0,
+      openid: map.psrf_qqopenid || map.wxopenid || map.openid || void 0,
+      unionid: map.psrf_qqunionid || map.wxunionid || map.unionid || void 0,
+      ...expiredAtRaw > 0 ? { expiredAt: expiredAtRaw } : {},
+      musickeyCreateTime,
       keyExpiresIn: 259200,
+      authExpired: false,
       updatedAt: Date.now()
     };
   }
+  var TRANSIENT_REFRESH_BACKOFF_MS = 5 * 6e4;
+  var DEFAULT_MAX_PROACTIVE_REFRESH_SEC = 12 * 3600;
   var QqAuthManager = class {
     constructor(ctx, client) {
       this.ctx = ctx;
@@ -12311,6 +12565,13 @@ const __ceru_entry = (() => {
     pendingAdoptedSessions = [];
     storageLoaded = false;
     refreshingTasks = /* @__PURE__ */ new Map();
+    lastTransientRefreshFailAt = /* @__PURE__ */ new Map();
+    onAuthExpiredHandler;
+    onSessionRefreshedHandler;
+    setAuthLifecycleHooks(hooks) {
+      this.onAuthExpiredHandler = hooks.onAuthExpired;
+      this.onSessionRefreshedHandler = hooks.onSessionRefreshed;
+    }
     async ensureLoaded() {
       if (this.storageLoaded) return;
       this.storageLoaded = true;
@@ -12322,7 +12583,20 @@ const __ceru_entry = (() => {
           if (rec.connectionId) this.sessionsByConnection.set(rec.connectionId, rec);
           this.sessionsByUin.set(rec.uin, rec);
         }
-      } catch {
+        this.ctx.log?.info?.("[auth] 已加载本地 QQ音乐会话缓存", {
+          sessionCount: this.sessionsByConnection.size,
+          accounts: [...this.sessionsByConnection.values()].map((s) => ({
+            uin: s.uin,
+            loginType: s.loginType === 1 ? "wx" : "qq",
+            hasRefreshKey: Boolean(s.refreshKey),
+            authExpired: Boolean(s.authExpired),
+            cookieOverridden: Boolean(s.cookieOverridden)
+          }))
+        });
+      } catch (err2) {
+        this.ctx.log?.warn?.("[auth] 读取本地 QQ音乐会话缓存失败", {
+          message: err2 instanceof Error ? err2.message : String(err2)
+        });
       }
     }
     async persistSessions() {
@@ -12337,33 +12611,191 @@ const __ceru_entry = (() => {
         list: [...merged.values()]
       });
     }
+    getCachedSession(connectionId) {
+      if (connectionId && this.sessionsByConnection.has(connectionId)) {
+        return this.sessionsByConnection.get(connectionId);
+      }
+      return this.sessionsByConnection.values().next().value || null;
+    }
     stageLoginSession(record2) {
-      this.pendingAdoptedSessions.unshift(record2);
+      const clean = {
+        ...record2,
+        authExpired: false,
+        lastVerifiedAt: Date.now(),
+        updatedAt: Date.now()
+      };
+      this.pendingAdoptedSessions.unshift(clean);
       if (this.pendingAdoptedSessions.length > 8) {
         this.pendingAdoptedSessions.length = 8;
       }
-      this.sessionsByUin.set(record2.uin, record2);
-      return buildSessionCookie(record2);
+      this.sessionsByUin.set(clean.uin, clean);
+      this.ctx.log?.info?.("[auth] 已暂存待绑定 QQ音乐登录凭据", {
+        uin: clean.uin,
+        loginType: clean.loginType === 1 ? "wx" : "qq",
+        hasRefreshKey: Boolean(clean.refreshKey),
+        hasRefreshToken: Boolean(clean.refreshToken),
+        keyExpiresIn: clean.keyExpiresIn,
+        needRefreshKeyIn: clean.needRefreshKeyIn || 0
+      });
+      return buildSessionCookie(clean);
+    }
+    async getExpiredActiveSession() {
+      await this.ensureLoaded();
+      const current = await this.ctx.accounts.current(ACCOUNT_ID).catch(() => null);
+      if (!current || !current.connectionId) return null;
+      const saved = this.sessionsByConnection.get(current.connectionId);
+      if (current.expired || saved?.authExpired) {
+        return {
+          connectionId: current.connectionId,
+          uin: saved?.uin,
+          nickname: saved?.nickname || current.displayName || saved?.uin
+        };
+      }
+      return null;
+    }
+    /**
+     * Used when `LoginModal.vue` is auto-opened via `ctx.ui.openView('login')` after token + refresh_key expiry.
+     * Recovers the active host connection in-place via `cookieOverridden: true` without requiring a host restart.
+     */
+    async adoptStandaloneReloginSession(rawSession, operation) {
+      await this.ensureLoaded();
+      await this.client.ensurePermission("tx.credential", operation, true, {
+        contextLabel: "完成 QQ音乐重新登录",
+        forceToast: true
+      });
+      const current = await this.ctx.accounts.current(ACCOUNT_ID).catch(() => null);
+      const enriched = await this.enrichProfileAndVip(rawSession, null, operation, {
+        preLoginVerify: false
+      }).catch(() => ({
+        ...rawSession,
+        updatedAt: Date.now()
+      }));
+      if (current && !current.expired && current.connectionId) {
+        const prev = this.sessionsByConnection.get(current.connectionId);
+        const next = {
+          ...enriched,
+          connectionId: current.connectionId,
+          credentialId: prev?.credentialId,
+          boundPlatformId: prev?.boundPlatformId || prev?.uin || enriched.uin,
+          cookieOverridden: true,
+          authExpired: false,
+          lastRefreshAt: Date.now(),
+          lastVerifiedAt: Date.now(),
+          updatedAt: Date.now()
+        };
+        this.sessionsByConnection.set(current.connectionId, next);
+        this.sessionsByUin.set(next.uin, next);
+        this.lastTransientRefreshFailAt.delete(current.connectionId);
+        await this.persistSessions();
+        this.ctx.log?.info?.("[auth] 弹窗内重新登录成功，已原地恢复当前 QQ音乐连接会话", {
+          connectionId: current.connectionId,
+          uin: next.uin,
+          nickname: next.nickname || "",
+          vipLevel: next.vipLevel || "FREE",
+          hasRefreshKey: Boolean(next.refreshKey)
+        });
+        if (this.onSessionRefreshedHandler) {
+          await this.onSessionRefreshedHandler(next);
+        }
+        return { recovered: true, session: next };
+      }
+      this.stageLoginSession(enriched);
+      return { recovered: false, session: enriched };
     }
     async bindSessionToConnection(connectionId, credential, operation) {
       await this.ensureLoaded();
-      let record2 = this.pendingAdoptedSessions.shift() || this.sessionsByConnection.get(connectionId) || void 0;
+      await this.client.ensurePermission("tx.credential", operation, true, {
+        contextLabel: "完成 QQ音乐账号登录与资料同步",
+        forceToast: true
+      });
+      const existingConn = this.sessionsByConnection.get(connectionId);
+      const stagedCandidate = this.pendingAdoptedSessions[0];
+      let record2 = stagedCandidate || existingConn || void 0;
       if (!record2) {
         const probed = await this.probeSessionViaCredential(credential, operation);
         record2 = probed;
       }
-      record2.connectionId = connectionId;
-      record2.credentialId = credential.id;
-      const enriched = await this.enrichProfileAndVip(record2, credential, operation);
+      let enriched;
+      try {
+        enriched = await this.enrichProfileAndVip(record2, credential, operation);
+      } catch (err2) {
+        if (record2?.uin && record2?.musickey && !(err2 instanceof QqApiError && (err2.code === "PERMISSION_DENIED" || err2.code === "AUTH_EXPIRED" || err2.code === "AUTH_REQUIRED"))) {
+          this.ctx.log?.warn?.("[auth] 绑定账号拉取详细资料遇瞬时异常，回退使用已验证登录资料", {
+            uin: record2.uin,
+            message: err2 instanceof Error ? err2.message : String(err2)
+          });
+          enriched = { ...record2, updatedAt: Date.now() };
+        } else {
+          throw err2;
+        }
+      }
+      if (stagedCandidate && this.pendingAdoptedSessions[0] === stagedCandidate) {
+        this.pendingAdoptedSessions.shift();
+      }
+      const currentHost = await this.ctx.accounts.current(ACCOUNT_ID).catch(() => null);
+      let boundPlatformId;
+      if (existingConn) {
+        boundPlatformId = existingConn.uin === enriched.uin ? existingConn.boundPlatformId || enriched.uin : enriched.uin;
+      } else if (currentHost?.connectionId === connectionId) {
+        boundPlatformId = enriched.uin;
+      } else {
+        let liveSameUin;
+        const staleConnectionIds = [];
+        for (const [savedConnId, savedSession] of this.sessionsByConnection.entries()) {
+          if (savedConnId === connectionId || savedSession.uin !== enriched.uin) continue;
+          const liveCred = await this.ctx.credentials.get(savedConnId).catch(() => null);
+          if (liveCred) {
+            liveSameUin = savedSession;
+          } else {
+            staleConnectionIds.push(savedConnId);
+          }
+        }
+        for (const staleId of staleConnectionIds) {
+          this.sessionsByConnection.delete(staleId);
+        }
+        if (liveSameUin) {
+          boundPlatformId = liveSameUin.boundPlatformId || enriched.uin;
+          if (this.ctx.ui && typeof this.ctx.ui.toast === "function") {
+            void this.ctx.ui.toast({
+              level: "warning",
+              message: `QQ音乐账号「${enriched.nickname || enriched.uin}」已处于登录状态，请在右上角账号菜单直接切换`
+            }).catch(() => {
+            });
+          }
+        } else {
+          const suffix = String(connectionId || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 8);
+          boundPlatformId = suffix ? `${enriched.uin}#${suffix}` : enriched.uin;
+        }
+      }
+      enriched = {
+        ...enriched,
+        connectionId,
+        credentialId: credential.id,
+        boundPlatformId,
+        cookieOverridden: Boolean(stagedCandidate ? false : enriched.cookieOverridden),
+        authExpired: false,
+        lastVerifiedAt: Date.now(),
+        updatedAt: Date.now()
+      };
       this.sessionsByConnection.set(connectionId, enriched);
       this.sessionsByUin.set(enriched.uin, enriched);
+      this.lastTransientRefreshFailAt.delete(connectionId);
       await this.persistSessions();
+      this.ctx.log?.info?.("[auth] QQ音乐账号绑定完成", {
+        connectionId,
+        uin: enriched.uin,
+        boundPlatformId,
+        nickname: enriched.nickname || "",
+        loginType: enriched.loginType === 1 ? "wx" : "qq",
+        vipLevel: enriched.vipLevel || "FREE",
+        hasRefreshKey: Boolean(enriched.refreshKey)
+      });
       return {
         session: enriched,
         profile: {
-          id: enriched.uin,
-          displayName: enriched.nickname || `QQ音乐用户 ${enriched.uin}`,
-          ...enriched.avatarUrl ? { avatar: enriched.avatarUrl } : {},
+          id: boundPlatformId,
+          displayName: (enriched.nickname || `QQ音乐用户 ${enriched.uin}`).slice(0, 180),
+          ...enriched.avatarUrl ? { avatar: ensureHttpsUrl(enriched.avatarUrl) } : {},
           ...enriched.vipLevel === "VIP" || enriched.vipLevel === "SVIP" ? { vip: true } : {}
         }
       };
@@ -12378,7 +12810,8 @@ const __ceru_entry = (() => {
         {
           platform: "web",
           credential,
-          operation
+          operation,
+          permissionContext: "验证 QQ音乐账号登录状态"
         }
       );
       const uin = String(
@@ -12388,7 +12821,7 @@ const __ceru_entry = (() => {
         throw new QqApiError("AUTH_REQUIRED", "无法识别 QQ音乐登录账号信息");
       }
       const existing = this.sessionsByUin.get(uin);
-      if (existing) return { ...existing };
+      if (existing) return { ...existing, authExpired: false };
       return {
         uin,
         encryptUin: "",
@@ -12396,10 +12829,11 @@ const __ceru_entry = (() => {
         loginType: 2,
         musickeyCreateTime: Math.floor(Date.now() / 1e3),
         keyExpiresIn: 259200,
+        authExpired: false,
         updatedAt: Date.now()
       };
     }
-    async enrichProfileAndVip(session, credential, operation) {
+    async enrichProfileAndVip(session, credential, operation, opts) {
       const [baseResp, vipResp] = await this.client.batchRpc(
         [
           {
@@ -12420,9 +12854,18 @@ const __ceru_entry = (() => {
           platform: "web",
           session,
           credential: credential ?? null,
-          operation
+          operation,
+          preLoginVerify: opts?.preLoginVerify,
+          permissionContext: "读取 QQ音乐账号资料与会员状态"
         }
       );
+      const vipNode = vipResp?.data || {};
+      const verifiedUin = String(
+        vipNode?.userinfo?.uin || vipNode?.identity?.uin || vipNode?.uin || ""
+      ).replace(/^o+/i, "").trim();
+      if (opts?.preLoginVerify && (!verifiedUin || verifiedUin === "0")) {
+        throw new QqApiError("AUTH_EXPIRED", "所提供的 QQ音乐 Cookie 已失效或未登录，请重新获取");
+      }
       const baseMap = baseResp?.data?.map_userinfo || {};
       const userNode = baseMap[session.uin] || Object.values(baseMap)[0] || baseResp?.data?.userinfo || {};
       const nickname = decodeHtmlEntities(
@@ -12434,7 +12877,6 @@ const __ceru_entry = (() => {
       const encryptUin = String(
         userNode?.encrypt_uin || session.encryptUin || ""
       ).trim();
-      const vipNode = vipResp?.data || {};
       const isSvip = Number(vipNode?.svip ?? vipNode?.identity?.HugeVip ?? 0) > 0;
       const isVip = isSvip || Number(vipNode?.identity?.vip ?? vipNode?.vip ?? vipNode?.userinfo?.vip ?? 0) > 0;
       const rawExpire = Number(vipNode?.userinfo?.expire ?? 0);
@@ -12446,19 +12888,37 @@ const __ceru_entry = (() => {
         ...avatarUrl ? { avatarUrl } : {},
         vipLevel: isSvip ? "SVIP" : isVip ? "VIP" : "FREE",
         ...vipExpireAt ? { vipExpireAt } : {},
+        authExpired: false,
+        lastVerifiedAt: Date.now(),
         updatedAt: Date.now()
       };
     }
+    getTokenAgeAndWindow(session) {
+      const nowSec = Math.floor(Date.now() / 1e3);
+      const createdSec = session.musickeyCreateTime > 1e11 ? Math.floor(session.musickeyCreateTime / 1e3) : session.musickeyCreateTime > 0 ? session.musickeyCreateTime : nowSec;
+      const ttlSec = session.keyExpiresIn > 0 ? session.keyExpiresIn : 259200;
+      const ageSec = Math.max(0, nowSec - createdSec);
+      const refreshAfterSec = session.needRefreshKeyIn && session.needRefreshKeyIn > 0 ? Math.max(1800, session.needRefreshKeyIn - 1800) : Math.min(Math.max(3600, Math.floor(ttlSec * 0.5)), DEFAULT_MAX_PROACTIVE_REFRESH_SEC);
+      return { ageSec, ttlSec, refreshAfterSec };
+    }
+    shouldProactivelyRefresh(session) {
+      if (!session.refreshKey || !session.musickey || session.authExpired) return false;
+      const key = session.connectionId || session.uin;
+      const lastTransientFail = this.lastTransientRefreshFailAt.get(key) || 0;
+      if (Date.now() - lastTransientFail < TRANSIENT_REFRESH_BACKOFF_MS) return false;
+      const { ageSec, refreshAfterSec } = this.getTokenAgeAndWindow(session);
+      return ageSec >= refreshAfterSec;
+    }
     /**
      * Resolves the active (or `operation.connectionId`-scoped) account context and performs
-     * silent `refresh_key` renewal when `musickey` is approaching expiration.
+     * proactive `refresh_key` renewal when `musickey` reaches its renewal window.
      */
     async getAuthContext(operation, options) {
       await this.ensureLoaded();
       const current = await this.ctx.accounts.current(ACCOUNT_ID);
       if (!current || current.expired) {
         if (options?.required) {
-          throw new QqApiError("AUTH_REQUIRED", "请先从右上角账号菜单登录 QQ音乐账号");
+          throw new QqApiError("AUTH_REQUIRED", "请先登录 QQ音乐账号");
         }
         return { session: null, credential: null };
       }
@@ -12468,30 +12928,64 @@ const __ceru_entry = (() => {
       }
       const credential = await this.ctx.credentials.get(targetConnId);
       let session = this.sessionsByConnection.get(targetConnId) || null;
+      if (session?.authExpired) {
+        if (options?.required) {
+          throw new QqApiError("AUTH_EXPIRED", "QQ音乐登录状态已过期，请重新登录");
+        }
+        return { session: null, credential: null };
+      }
       if (session && this.shouldProactivelyRefresh(session)) {
-        session = await this.refreshSession(session, operation).catch(() => session);
+        const { ageSec, ttlSec, refreshAfterSec } = this.getTokenAgeAndWindow(session);
+        try {
+          session = await this.refreshSession(
+            session,
+            operation,
+            `proactive(age=${ageSec}s>=${refreshAfterSec}s,ttl=${ttlSec}s)`
+          );
+        } catch (err2) {
+          if (err2 instanceof QqApiError && err2.code === "AUTH_EXPIRED") {
+            await this.handleIrrecoverableAuthExpiry(session, credential, {
+              reason: `主动续期时 refresh_key 已失效: ${err2.message}`,
+              upstreamCode: err2.upstreamCode
+            });
+            if (options?.required) throw err2;
+            return { session: null, credential: null };
+          }
+          this.lastTransientRefreshFailAt.set(targetConnId, Date.now());
+        }
       }
       return { session, credential };
     }
-    shouldProactivelyRefresh(session) {
-      if (!session.refreshKey || !session.musickey) return false;
-      const nowSec = Math.floor(Date.now() / 1e3);
-      const created = session.musickeyCreateTime > 1e11 ? Math.floor(session.musickeyCreateTime / 1e3) : session.musickeyCreateTime;
-      const ttl = session.keyExpiresIn > 0 ? session.keyExpiresIn : 259200;
-      return nowSec >= created + ttl - 1200;
-    }
-    async refreshSession(session, operation) {
+    async refreshSession(session, operation, reason = "reactive") {
       if (!session.refreshKey || !session.musickey) {
-        throw new QqApiError("AUTH_EXPIRED", "当前会话不含 refresh_key，无法自动续期");
+        this.ctx.log?.warn?.("[auth] 当前 QQ音乐会话缺少 refresh_key，无法自动续期（通常来自无 refresh_key 的纯 Cookie 登录）", {
+          uin: session.uin,
+          loginType: session.loginType === 1 ? "wx" : "qq",
+          reason
+        });
+        throw new QqApiError("AUTH_EXPIRED", "当前会话不含续期令牌 (refresh_key)，请重新扫码登录");
       }
       const key = session.connectionId || session.uin;
       const existing = this.refreshingTasks.get(key);
       if (existing) return existing;
+      const { ageSec, ttlSec } = this.getTokenAgeAndWindow(session);
+      const startedAt = Date.now();
+      this.ctx.log?.info?.("[auth] 开始自动续期 QQ音乐登录令牌", {
+        uin: session.uin,
+        connectionId: session.connectionId || "",
+        loginType: session.loginType === 1 ? "wx" : "qq",
+        reason,
+        ageSec,
+        ttlSec,
+        hasRefreshToken: Boolean(session.refreshToken),
+        hasAccessToken: Boolean(session.accessToken)
+      });
       const task = (async () => {
+        const cleanUin = String(session.uin).replace(/^o+/i, "").trim();
         const param = session.loginType === 1 ? {
           openid: session.openid || "",
           refresh_token: session.refreshToken || "",
-          str_musicid: session.uin,
+          str_musicid: cleanUin,
           musickey: session.musickey,
           unionid: session.unionid || "",
           refresh_key: session.refreshKey,
@@ -12500,28 +12994,68 @@ const __ceru_entry = (() => {
           openid: session.openid || "",
           access_token: session.accessToken || "",
           refresh_token: session.refreshToken || "",
-          expired_in: 18e8,
-          musicid: Number(session.uin) || 0,
+          expired_in: Number(session.expiredAt) || 0,
+          musicid: Number(cleanUin) || 0,
+          str_musicid: cleanUin,
           musickey: session.musickey,
           refresh_key: session.refreshKey,
           loginMode: 2
         };
-        const data = await this.client.rpc(
-          {
-            module: "music.login.LoginServer",
-            method: "Login",
-            param
-          },
-          {
-            platform: "android",
-            session,
-            operation
-          }
-        );
+        let sub;
+        try {
+          ;
+          [sub] = await this.client.batchRpc(
+            [
+              {
+                module: "music.login.LoginServer",
+                method: "Login",
+                param
+              }
+            ],
+            {
+              platform: "android",
+              session: { ...session, cookieOverridden: true },
+              credential: null,
+              operation,
+              permissionContext: "自动续期 QQ音乐登录凭据"
+            }
+          );
+        } catch (err2) {
+          this.ctx.log?.warn?.("[auth] QQ音乐令牌续期请求异常", {
+            uin: session.uin,
+            reason,
+            code: err2 instanceof QqApiError ? err2.code : "UNKNOWN",
+            upstreamCode: (err2 instanceof QqApiError ? err2.upstreamCode : void 0) ?? null,
+            elapsedMs: Date.now() - startedAt,
+            message: err2 instanceof Error ? err2.message : String(err2)
+          });
+          throw err2;
+        }
+        const subCode = Number(sub?.code ?? -1);
+        const data = sub?.data ?? sub;
+        if (subCode !== 0) {
+          const irrecoverableCodes = /* @__PURE__ */ new Set([1e3, 1002, 20261, 20272, 20274, 20277, 20278, 20279, 20450, 104400, 104401]);
+          const errCode = irrecoverableCodes.has(subCode) ? "AUTH_EXPIRED" : "NETWORK_ERROR";
+          this.ctx.log?.error?.("[auth] QQ音乐 LoginServer 拒绝续期请求", {
+            uin: session.uin,
+            loginType: session.loginType === 1 ? "wx" : "qq",
+            reason,
+            subCode,
+            errCode,
+            elapsedMs: Date.now() - startedAt
+          });
+          throw new QqApiError(errCode, `刷新 QQ音乐登录令牌失败 (错误码 ${subCode})`, subCode);
+        }
         const newMusickey = String(data?.musickey || data?.musicKey || "").trim();
-        const returnedUin = String(data?.str_musicid || data?.musicid || session.uin).replace(/^o+/i, "").trim();
-        if (!newMusickey || returnedUin && returnedUin !== session.uin) {
-          throw new QqApiError("AUTH_EXPIRED", "刷新 QQ音乐令牌失败");
+        const returnedUin = String(data?.str_musicid || data?.musicid || cleanUin).replace(/^o+/i, "").trim();
+        if (!newMusickey || returnedUin && returnedUin !== cleanUin) {
+          this.ctx.log?.error?.("[auth] QQ音乐续期响应缺少有效 musickey 或账号不匹配", {
+            uin: cleanUin,
+            returnedUin,
+            hasNewMusickey: Boolean(newMusickey),
+            elapsedMs: Date.now() - startedAt
+          });
+          throw new QqApiError("AUTH_EXPIRED", "刷新 QQ音乐令牌未返回有效凭据，请重新登录");
         }
         const next = {
           ...session,
@@ -12529,15 +13063,37 @@ const __ceru_entry = (() => {
           refreshKey: String(data?.refresh_key || session.refreshKey),
           refreshToken: data?.refresh_token ? String(data.refresh_token) : session.refreshToken,
           accessToken: data?.access_token ? String(data.access_token) : session.accessToken,
-          encryptUin: String(data?.encryptUin || session.encryptUin || ""),
+          openid: data?.openid ? String(data.openid) : session.openid,
+          unionid: data?.unionid ? String(data.unionid) : session.unionid,
+          expiredAt: Number(data?.expired_at) || session.expiredAt,
+          needRefreshKeyIn: Number(data?.needRefreshKeyIn) || session.needRefreshKeyIn,
+          encryptUin: String(data?.encryptUin || data?.euin || session.encryptUin || ""),
           musickeyCreateTime: Number(data?.musickeyCreateTime) || Math.floor(Date.now() / 1e3),
           keyExpiresIn: Number(data?.keyExpiresIn) || session.keyExpiresIn || 259200,
           cookieOverridden: true,
+          authExpired: false,
+          lastRefreshAt: Date.now(),
+          lastVerifiedAt: Date.now(),
           updatedAt: Date.now()
         };
-        if (next.connectionId) this.sessionsByConnection.set(next.connectionId, next);
+        if (next.connectionId) {
+          this.sessionsByConnection.set(next.connectionId, next);
+          this.lastTransientRefreshFailAt.delete(next.connectionId);
+        }
         this.sessionsByUin.set(next.uin, next);
         await this.persistSessions();
+        this.ctx.log?.info?.("[auth] QQ音乐令牌自动续期成功", {
+          uin: next.uin,
+          connectionId: next.connectionId || "",
+          loginType: next.loginType === 1 ? "wx" : "qq",
+          reason,
+          keyExpiresIn: next.keyExpiresIn,
+          needRefreshKeyIn: next.needRefreshKeyIn || 0,
+          elapsedMs: Date.now() - startedAt
+        });
+        if (this.onSessionRefreshedHandler) {
+          await this.onSessionRefreshedHandler(next);
+        }
         return next;
       })().finally(() => {
         this.refreshingTasks.delete(key);
@@ -12545,9 +13101,108 @@ const __ceru_entry = (() => {
       this.refreshingTasks.set(key, task);
       return task;
     }
+    async handleIrrecoverableAuthExpiry(session, credential, details) {
+      const alreadyExpired = Boolean(session?.authExpired);
+      if (session) {
+        const marked = {
+          ...session,
+          authExpired: true,
+          updatedAt: Date.now()
+        };
+        if (marked.connectionId) this.sessionsByConnection.set(marked.connectionId, marked);
+        this.sessionsByUin.set(marked.uin, marked);
+        await this.persistSessions().catch(() => {
+        });
+      }
+      if (!alreadyExpired) {
+        this.ctx.log?.error?.("[auth] QQ音乐登录凭据已失效且无法自动续期，切换为待重新登录状态", {
+          connectionId: session?.connectionId || "",
+          uin: session?.uin || "",
+          nickname: session?.nickname || "",
+          hasRefreshKey: Boolean(session?.refreshKey),
+          upstreamCode: details.upstreamCode ?? null,
+          reason: details.reason
+        });
+      }
+      if (this.onAuthExpiredHandler) {
+        await this.onAuthExpiredHandler({
+          connectionId: session?.connectionId,
+          credential: credential ?? null,
+          uin: session?.uin,
+          nickname: session?.nickname,
+          hasRefreshKey: Boolean(session?.refreshKey),
+          reason: details.reason,
+          upstreamCode: details.upstreamCode
+        });
+      }
+    }
+    /**
+     * Verifies that the session's `musickey` is genuinely accepted by QQ Music servers.
+     * Uses `music.UserInfo.userInfoServer.GetLoginUserInfo` (which returns `code=1000` on expired keys)
+     * and cross-checks `VipLogin.VipLoginInter.vip_login_base` (`uin != 0`) so expired tokens are never silently missed.
+     */
+    async verifySessionAlive(session, credential, operation, options) {
+      const timeoutMs = options?.timeoutMs ?? 4500;
+      const silent = Boolean(options?.silentPermission);
+      if (session?.musickey) {
+        const [userSub] = await this.client.batchRpc(
+          [
+            {
+              module: "music.UserInfo.userInfoServer",
+              method: "GetLoginUserInfo",
+              param: {}
+            }
+          ],
+          {
+            platform: "android",
+            session,
+            credential,
+            operation,
+            timeoutMs,
+            silentPermissionToast: silent,
+            skipPermissionPrompt: silent
+          }
+        );
+        const subCode = Number(userSub?.code ?? 0);
+        if (subCode === 1e3 || subCode === 1002 || subCode === 104400 || subCode === 104401) {
+          throw new QqApiError("AUTH_EXPIRED", "QQ音乐登录令牌已过期", subCode);
+        }
+        if (subCode === 0) {
+          session.lastVerifiedAt = Date.now();
+          return;
+        }
+      }
+      const vipData = await this.client.rpc(
+        {
+          module: "VipLogin.VipLoginInter",
+          method: "vip_login_base",
+          param: {}
+        },
+        {
+          platform: "web",
+          session,
+          credential,
+          operation,
+          timeoutMs,
+          silentPermissionToast: silent,
+          skipPermissionPrompt: silent
+        }
+      );
+      const vipUin = String(
+        vipData?.userinfo?.uin || vipData?.identity?.uin || vipData?.uin || ""
+      ).replace(/^o+/i, "").trim();
+      const isLoggedOut = Number(vipData?.identity?.login ?? 1) === 0 && (!vipUin || vipUin === "0");
+      if ((!vipUin || vipUin === "0") && (isLoggedOut || session?.uin)) {
+        throw new QqApiError("AUTH_EXPIRED", "QQ音乐登录会话已失效 (uin=0)", 1e3);
+      }
+      if (session) {
+        session.lastVerifiedAt = Date.now();
+      }
+    }
     /**
      * Executes an authenticated action and automatically retries once after silent `refresh_key` renewal
-     * if upstream returns `AUTH_EXPIRED`.
+     * if upstream returns `AUTH_EXPIRED`. If renewal also fails, triggers `handleIrrecoverableAuthExpiry`
+     * so the UI immediately exits ghost signed-in state and prompts the user to re-login.
      */
     async withAuthRetry(operation, required, fn) {
       const auth = await this.getAuthContext(operation, { required });
@@ -12557,56 +13212,174 @@ const __ceru_entry = (() => {
         if (error instanceof QqApiError && error.code === "AUTH_EXPIRED" && auth.session) {
           if (auth.session.refreshKey) {
             try {
-              const refreshed = await this.refreshSession(auth.session, operation);
+              const refreshed = await this.refreshSession(
+                auth.session,
+                operation,
+                `reactive(upstreamCode=${error.upstreamCode ?? "unknown"})`
+              );
               return await fn({ session: refreshed, credential: null });
-            } catch {
+            } catch (refreshErr) {
+              const isNetworkOnly = !(refreshErr instanceof QqApiError && refreshErr.code === "AUTH_EXPIRED");
+              if (isNetworkOnly) {
+                this.ctx.log?.warn?.("[auth] 被动续期遇瞬时网络错误，暂不销毁会话", {
+                  uin: auth.session.uin,
+                  message: refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+                });
+                throw error;
+              }
+              await this.handleIrrecoverableAuthExpiry(auth.session, auth.credential, {
+                reason: refreshErr instanceof Error ? refreshErr.message : "续期令牌已过期",
+                upstreamCode: refreshErr instanceof QqApiError ? refreshErr.upstreamCode : error.upstreamCode
+              });
+              if (!required) {
+                return await fn({ session: null, credential: null });
+              }
+              throw refreshErr;
             }
           }
-          if (auth.session.connectionId && auth.credential) {
-            await this.ctx.accounts.reportExpired(ACCOUNT_ID, auth.session.connectionId, auth.credential).catch(() => false);
+          await this.handleIrrecoverableAuthExpiry(auth.session, auth.credential, {
+            reason: "musickey 已过期且当前会话不含 refresh_key",
+            upstreamCode: error.upstreamCode
+          });
+          if (!required) {
+            return await fn({ session: null, credential: null });
           }
         }
         throw error;
       }
     }
+    /**
+     * Periodic background maintenance (run every 30m and on window focus) so long-running desktop
+     * sessions renew tokens proactively before expiry and detect expired cookies promptly.
+     */
+    async runBackgroundMaintenance(operation, trigger = "timer") {
+      await this.ensureLoaded();
+      const current = await this.ctx.accounts.current(ACCOUNT_ID).catch(() => null);
+      if (!current || current.expired || !current.connectionId) return;
+      const [netGrant, credGrant] = await Promise.all([
+        this.ctx.permissions.query({ key: "tx.network" }),
+        this.ctx.permissions.query({ key: "tx.credential" })
+      ]);
+      if (netGrant.status !== "granted" || credGrant.status !== "granted") return;
+      const session = this.sessionsByConnection.get(current.connectionId) || null;
+      if (!session || session.authExpired) return;
+      const credential = await this.ctx.credentials.get(current.connectionId).catch(() => null);
+      if (this.shouldProactivelyRefresh(session)) {
+        try {
+          await this.refreshSession(session, operation, `background-${trigger}`);
+          return;
+        } catch (err2) {
+          if (err2 instanceof QqApiError && err2.code === "AUTH_EXPIRED") {
+            await this.handleIrrecoverableAuthExpiry(session, credential, {
+              reason: `后台续期失败 (${trigger}): ${err2.message}`,
+              upstreamCode: err2.upstreamCode
+            });
+          } else {
+            this.lastTransientRefreshFailAt.set(current.connectionId, Date.now());
+          }
+          return;
+        }
+      }
+      if (session.lastVerifiedAt && Date.now() - session.lastVerifiedAt < 15 * 6e4) {
+        return;
+      }
+      try {
+        await this.verifySessionAlive(session, credential, operation, {
+          silentPermission: true,
+          timeoutMs: 5e3
+        });
+      } catch (err2) {
+        if (err2 instanceof QqApiError && err2.code === "AUTH_EXPIRED") {
+          if (session.refreshKey) {
+            try {
+              await this.refreshSession(session, operation, `background-verify-${trigger}`);
+              return;
+            } catch (refreshErr) {
+              if (!(refreshErr instanceof QqApiError && refreshErr.code === "AUTH_EXPIRED")) {
+                return;
+              }
+            }
+          }
+          await this.handleIrrecoverableAuthExpiry(session, credential, {
+            reason: `后台巡检发现登录态已失效 (${trigger})`,
+            upstreamCode: err2.upstreamCode
+          });
+        }
+      }
+    }
     async validateConnection(connectionId, credential, operation) {
       await this.ensureLoaded();
+      const [netGrant, credGrant] = await Promise.all([
+        this.ctx.permissions.query({ key: "tx.network" }),
+        this.ctx.permissions.query({ key: "tx.credential" })
+      ]);
+      if (netGrant.status !== "granted" || credGrant.status !== "granted") {
+        this.ctx.log?.debug?.("[auth] 启动校验跳过：网络或账号凭据权限尚未授予，保留登录态", {
+          connectionId,
+          netStatus: netGrant.status,
+          credStatus: credGrant.status
+        });
+        return { valid: true };
+      }
       const session = this.sessionsByConnection.get(connectionId) || null;
       try {
-        await this.client.rpc(
-          {
-            module: "VipLogin.VipLoginInter",
-            method: "vip_login_base",
-            param: {}
-          },
-          {
-            platform: "web",
-            session,
-            credential,
-            operation,
-            timeoutMs: 4500
-          }
-        );
+        if (session && this.shouldProactivelyRefresh(session)) {
+          await this.refreshSession(session, operation, "validate-proactive");
+          return { valid: true };
+        }
+        await this.verifySessionAlive(session, credential, operation, {
+          silentPermission: true,
+          timeoutMs: 4200
+        });
+        this.ctx.log?.info?.("[auth] QQ音乐账号启动校验通过", {
+          connectionId,
+          uin: session?.uin || ""
+        });
         return { valid: true };
       } catch (error) {
         if (error instanceof QqApiError && error.code === "AUTH_EXPIRED") {
           if (session?.refreshKey) {
             try {
-              await this.refreshSession(session, operation);
+              await this.refreshSession(session, operation, "validate-reactive");
               return { valid: true };
-            } catch {
-              return { valid: false };
+            } catch (refreshErr) {
+              if (!(refreshErr instanceof QqApiError && refreshErr.code === "AUTH_EXPIRED")) {
+                this.ctx.log?.warn?.("[auth] 启动校验续期遇瞬时网络异常，保留登录态稍后重试", {
+                  connectionId,
+                  uin: session.uin,
+                  message: refreshErr instanceof Error ? refreshErr.message : String(refreshErr)
+                });
+                return { valid: true };
+              }
+              await this.handleIrrecoverableAuthExpiry(session, credential, {
+                reason: "启动校验发现登录及续期令牌均已过期",
+                upstreamCode: refreshErr.upstreamCode
+              });
+              return { valid: true };
             }
           }
-          return { valid: false };
+          await this.handleIrrecoverableAuthExpiry(session, credential, {
+            reason: "启动校验发现登录凭据已过期且无 refresh_key",
+            upstreamCode: error.upstreamCode
+          });
+          return { valid: true };
         }
+        this.ctx.log?.warn?.("[auth] 启动校验遇瞬时网络或超时异常，无损保留登录态", {
+          connectionId,
+          uin: session?.uin || "",
+          message: error instanceof Error ? error.message : String(error)
+        });
         return { valid: true };
       }
     }
     async removeConnection(connectionId, credential, operation) {
       await this.ensureLoaded();
       const session = this.sessionsByConnection.get(connectionId);
-      if (session?.musickey) {
+      this.ctx.log?.info?.("[auth] 正在退出 QQ音乐账号连接", {
+        connectionId,
+        uin: session?.uin || ""
+      });
+      if (session?.musickey && !session.authExpired) {
         await this.client.rpc(
           {
             module: "music.login.LoginServer",
@@ -12618,11 +13391,14 @@ const __ceru_entry = (() => {
             session,
             credential,
             operation,
-            timeoutMs: 4e3
+            timeoutMs: 4e3,
+            silentPermissionToast: true,
+            skipPermissionPrompt: true
           }
         ).catch(() => null);
       }
       this.sessionsByConnection.delete(connectionId);
+      this.lastTransientRefreshFailAt.delete(connectionId);
       if (session?.uin) {
         const byUin = this.sessionsByUin.get(session.uin);
         if (byUin?.connectionId === connectionId) {
@@ -12633,6 +13409,7 @@ const __ceru_entry = (() => {
     }
     // ==================== QQ ptlogin2 QR Login ====================
     async createQqQrChallenge(operation) {
+      this.ctx.log?.info?.("[auth:qr] 正在请求 QQ 扫码登录二维码");
       const resp = await this.client.rawRequest({
         url: "https://ssl.ptlogin2.qq.com/ptqrshow",
         query: {
@@ -12657,14 +13434,17 @@ const __ceru_entry = (() => {
       const cookies = parseSetCookieHeader(resp.headers?.["set-cookie"]);
       const qrsig = cookies.qrsig;
       if (!qrsig) {
+        this.ctx.log?.error?.("[auth:qr] QQ 二维码响应缺少 qrsig");
         throw new QqApiError("NETWORK_ERROR", "获取 QQ 登录二维码签名 (qrsig) 失败");
       }
       const bytes2 = toUint8Bytes(resp.body);
       if (bytes2.byteLength < 33) {
+        this.ctx.log?.error?.("[auth:qr] QQ 二维码图片字节长度异常", { byteLength: bytes2.byteLength });
         throw new QqApiError("NETWORK_ERROR", "获取 QQ 登录二维码图片失败");
       }
       const qrImage = `data:image/png;base64,${bytesToBase64(bytes2)}`;
       const now = Date.now();
+      this.ctx.log?.info?.("[auth:qr] QQ 扫码二维码生成成功", { byteLength: bytes2.byteLength });
       return {
         channel: "qq",
         qrImage,
@@ -12715,8 +13495,12 @@ const __ceru_entry = (() => {
       const checkSigRawUrl = cbMatch[3];
       if (code === "66") return { status: "waiting" };
       if (code === "67") return { status: "scanned" };
-      if (code === "65" || code === "68") return { status: "expired" };
+      if (code === "65" || code === "68") {
+        this.ctx.log?.info?.("[auth:qr] QQ 二维码已过期或被取消", { ptuiCode: code });
+        return { status: "expired" };
+      }
       if (code !== "0" || !checkSigRawUrl) return { status: "waiting" };
+      this.ctx.log?.info?.("[auth:qr] QQ 扫码已确认，正在换取 OAuth 授权码与 QQ音乐凭据");
       const checkUrl = new URL(checkSigRawUrl);
       checkUrl.searchParams.set("nodirect", "1");
       const checkResp = await this.client.rawRequest({
@@ -12734,6 +13518,7 @@ const __ceru_entry = (() => {
       };
       const pSkey = sigCookies.p_skey;
       if (!pSkey) {
+        this.ctx.log?.error?.("[auth:qr] QQ check_sig 未返回 p_skey");
         throw new QqApiError("AUTH_REQUIRED", "QQ 扫码授权未返回 p_skey，请重新扫码");
       }
       const gtk = hash33(pSkey, 5381);
@@ -12777,6 +13562,7 @@ const __ceru_entry = (() => {
         authCode = /[?&]code=([A-Za-z0-9_-]+)/.exec(authResp.body)?.[1] || "";
       }
       if (!authCode) {
+        this.ctx.log?.error?.("[auth:qr] QQ graph.qq.com authorize 未返回 code");
         throw new QqApiError("AUTH_REQUIRED", "QQ OAuth 授权码换取失败，请重试");
       }
       const loginData = await this.client.rpc(
@@ -12791,11 +13577,18 @@ const __ceru_entry = (() => {
         }
       );
       const session = this.sessionFromLoginServer(loginData, 2);
+      this.ctx.log?.info?.("[auth:qr] QQ 扫码换取 QQ音乐会话成功", {
+        uin: session.uin,
+        hasRefreshKey: Boolean(session.refreshKey),
+        keyExpiresIn: session.keyExpiresIn,
+        needRefreshKeyIn: session.needRefreshKeyIn || 0
+      });
       const cookieString = this.stageLoginSession(session);
       return { status: "done", session, cookieString };
     }
     // ==================== WeChat QR Login ====================
     async createWxQrChallenge(operation) {
+      this.ctx.log?.info?.("[auth:qr] 正在请求微信扫码登录二维码");
       const html = await this.client.getText("https://open.weixin.qq.com/connect/qrconnect", {
         query: {
           appid: "wx48db31d50e334801",
@@ -12812,6 +13605,7 @@ const __ceru_entry = (() => {
       });
       const uuid = /uuid="([A-Za-z0-9_-]+)"/.exec(html)?.[1] || /\/connect\/qrcode\/([A-Za-z0-9_-]+)/.exec(html)?.[1];
       if (!uuid) {
+        this.ctx.log?.error?.("[auth:qr] 微信登录页未解析出二维码 UUID");
         throw new QqApiError("NETWORK_ERROR", "获取微信登录二维码 UUID 失败");
       }
       const imgResp = await this.client.rawRequest({
@@ -12825,12 +13619,14 @@ const __ceru_entry = (() => {
       });
       const bytes2 = toUint8Bytes(imgResp.body);
       if (bytes2.byteLength < 32) {
+        this.ctx.log?.error?.("[auth:qr] 微信二维码图片字节长度异常", { byteLength: bytes2.byteLength });
         throw new QqApiError("NETWORK_ERROR", "获取微信二维码图片数据失败");
       }
       const isPng = bytes2[0] === 137 && bytes2[1] === 80;
       const mime = isPng ? "image/png" : "image/jpeg";
       const qrImage = `data:${mime};base64,${bytesToBase64(bytes2)}`;
       const now = Date.now();
+      this.ctx.log?.info?.("[auth:qr] 微信扫码二维码生成成功", { byteLength: bytes2.byteLength });
       return {
         channel: "wx",
         uuid,
@@ -12863,8 +13659,12 @@ const __ceru_entry = (() => {
       const wxCode = /wx_code\s*=\s*['"]([^'"]*)['"]/.exec(text2)?.[1] || "";
       if (errCode === 408 || errCode === 0) return { status: "waiting" };
       if (errCode === 404) return { status: "scanned" };
-      if (errCode === 402 || errCode === 403) return { status: "expired" };
+      if (errCode === 402 || errCode === 403) {
+        this.ctx.log?.info?.("[auth:qr] 微信二维码已过期或被取消", { wxErrCode: errCode });
+        return { status: "expired" };
+      }
       if (errCode !== 405 || !wxCode) return { status: "waiting" };
+      this.ctx.log?.info?.("[auth:qr] 微信扫码已确认，正在换取 QQ音乐登录凭据");
       const loginData = await this.client.rpc(
         {
           module: "music.login.LoginServer",
@@ -12880,6 +13680,12 @@ const __ceru_entry = (() => {
         }
       );
       const session = this.sessionFromLoginServer(loginData, 1);
+      this.ctx.log?.info?.("[auth:qr] 微信扫码换取 QQ音乐会话成功", {
+        uin: session.uin,
+        hasRefreshKey: Boolean(session.refreshKey),
+        keyExpiresIn: session.keyExpiresIn,
+        needRefreshKeyIn: session.needRefreshKeyIn || 0
+      });
       const cookieString = this.stageLoginSession(session);
       return { status: "done", session, cookieString };
     }
@@ -12887,6 +13693,10 @@ const __ceru_entry = (() => {
       const uin = String(data?.str_musicid || data?.musicid || data?.uin || "").replace(/^o+/i, "").trim();
       const musickey = String(data?.musickey || data?.musicKey || "").trim();
       if (!uin || !musickey) {
+        this.ctx.log?.error?.("[auth] LoginServer 未返回有效 uin 或 musickey", {
+          hasUin: Boolean(uin),
+          hasMusickey: Boolean(musickey)
+        });
         throw new QqApiError("AUTH_REQUIRED", "QQ音乐登录服务未返回有效凭据");
       }
       const loginType = Number(data?.loginType) === 1 || musickey.startsWith("W_X") ? 1 : defaultLoginType;
@@ -12900,10 +13710,14 @@ const __ceru_entry = (() => {
         accessToken: data?.access_token ? String(data.access_token) : void 0,
         openid: data?.openid ? String(data.openid) : void 0,
         unionid: data?.unionid ? String(data.unionid) : void 0,
+        expiredAt: Number(data?.expired_at) || void 0,
+        needRefreshKeyIn: Number(data?.needRefreshKeyIn) || void 0,
         musickeyCreateTime: Number(data?.musickeyCreateTime) || Math.floor(Date.now() / 1e3),
         keyExpiresIn: Number(data?.keyExpiresIn) || 259200,
         nickname: data?.nick ? decodeHtmlEntities(String(data.nick)) : void 0,
         avatarUrl: data?.logo ? ensureHttpsUrl(data.logo) : void 0,
+        authExpired: false,
+        lastVerifiedAt: Date.now(),
         updatedAt: Date.now()
       };
     }
@@ -14165,6 +14979,11 @@ const __ceru_entry = (() => {
   function asArray2(val) {
     return Array.isArray(val) ? val : [];
   }
+  function rethrowCriticalAuthError(err2) {
+    if (err2 instanceof QqApiError && (err2.code === "AUTH_EXPIRED" || err2.code === "AUTH_REQUIRED" || err2.code === "PERMISSION_DENIED")) {
+      throw err2;
+    }
+  }
   var QqLibraryApi = class {
     constructor(client, catalog, pluginId) {
       this.client = client;
@@ -14185,6 +15004,8 @@ const __ceru_entry = (() => {
      */
     async listUserPlaylists(auth, operation) {
       const session = this.requireAuth(auth);
+      let ownedErr = null;
+      let favErr = null;
       const [ownedResp, favResp] = await Promise.all([
         this.client.rpc(
           {
@@ -14198,9 +15019,15 @@ const __ceru_entry = (() => {
             platform: "web",
             session,
             credential: auth.credential,
-            operation
+            operation,
+            permissionContext: "读取 QQ音乐个人歌单"
           }
-        ).catch(() => null),
+        ).catch((err2) => {
+          operation.signal.throwIfAborted();
+          rethrowCriticalAuthError(err2);
+          ownedErr = err2;
+          return null;
+        }),
         this.client.rpc(
           {
             module: "music.musicasset.PlaylistFavRead",
@@ -14216,10 +15043,19 @@ const __ceru_entry = (() => {
             platform: "web",
             session,
             credential: auth.credential,
-            operation
+            operation,
+            permissionContext: "读取 QQ音乐收藏歌单"
           }
-        ).catch(() => null)
+        ).catch((err2) => {
+          operation.signal.throwIfAborted();
+          rethrowCriticalAuthError(err2);
+          favErr = err2;
+          return null;
+        })
       ]);
+      if (!ownedResp && !favResp && (ownedErr || favErr)) {
+        throw ownedErr || favErr;
+      }
       const favoritesEntry = [];
       const createdList = [];
       const collectedList = [];
@@ -15017,6 +15853,23 @@ ${commXml}\r
           rpcOpts
         )
       ]);
+      const settled = [powerRes, homeRes, overviewRes, profileRes, recentRes];
+      for (const item of settled) {
+        if (item.status === "rejected" && item.reason instanceof QqApiError && (item.reason.code === "AUTH_EXPIRED" || item.reason.code === "AUTH_REQUIRED" || item.reason.code === "PERMISSION_DENIED")) {
+          throw item.reason;
+        }
+      }
+      const rejectedCount = settled.filter((r) => r.status === "rejected").length;
+      if (rejectedCount === settled.length) {
+        const firstErr = settled[0].reason;
+        throw firstErr instanceof Error ? firstErr : new QqApiError("NETWORK_ERROR", "获取 QQ音乐听歌报告失败，请稍后重试");
+      }
+      if (rejectedCount > 0) {
+        this.client.log("warn", "[listening] QQ音乐听歌报告部分子接口请求失败", {
+          uin: cleanUin,
+          rejectedCount
+        });
+      }
       const powerData = powerRes.status === "fulfilled" ? powerRes.value : null;
       const homeData = homeRes.status === "fulfilled" ? homeRes.value : null;
       const overviewData = overviewRes.status === "fulfilled" ? overviewRes.value : null;
@@ -15355,9 +16208,21 @@ ${commXml}\r
                 encCandidates,
                 auth,
                 operation
-              ).catch(() => null);
+              ).catch((err2) => {
+                operation.signal.throwIfAborted();
+                if (err2 instanceof QqApiError && err2.code === "AUTH_EXPIRED") {
+                  throw err2;
+                }
+                return null;
+              });
               if (encHit) {
                 this.rememberPlaybackVkey(songMid, encHit.url);
+                this.ctx.log?.info?.("[playback] QQ音乐音源解析成功 (QMCv2 加密无损流)", {
+                  songMid,
+                  targetQuality,
+                  resolvedQuality: encHit.spec.quality,
+                  ext: encHit.spec.ext
+                });
                 return {
                   ok: true,
                   url: encHit.url,
@@ -15377,6 +16242,13 @@ ${commXml}\r
         }
         if (plainHit) {
           this.rememberPlaybackVkey(songMid, plainHit.url);
+          this.ctx.log?.info?.("[playback] QQ音乐音源解析成功 (直出流)", {
+            songMid,
+            targetQuality,
+            resolvedQuality: plainHit.spec.quality,
+            ext: plainHit.spec.ext,
+            signedIn: Boolean(auth.session?.musickey)
+          });
           return {
             ok: true,
             url: plainHit.url,
@@ -15397,8 +16269,15 @@ ${commXml}\r
             [{ spec: trialSpec, filename: `RS02${mediaMid}.mp3` }],
             auth,
             operation
-          ).catch(() => null);
+          ).catch((err2) => {
+            operation.signal.throwIfAborted();
+            if (err2 instanceof QqApiError && err2.code === "AUTH_EXPIRED") {
+              throw err2;
+            }
+            return null;
+          });
           if (trialHit) {
+            this.ctx.log?.info?.("[playback] QQ音乐降级播放官方试听片段", { songMid });
             void this.ctx.ui.toast({
               level: "info",
               message: "当前账号无完整版权权限，正在播放 QQ音乐官方试听片段"
@@ -15413,6 +16292,12 @@ ${commXml}\r
           }
         }
         const isSignedIn = !!auth.session?.musickey;
+        this.ctx.log?.warn?.("[playback] QQ音乐音源不可用", {
+          songMid,
+          targetQuality,
+          payPlay: trackMeta.payPlay,
+          signedIn: isSignedIn
+        });
         if (trackMeta.payPlay > 0) {
           return this.ctx.playback.failure({
             code: isSignedIn ? "PERMISSION_DENIED" : "AUTH_REQUIRED",
@@ -15426,6 +16311,14 @@ ${commXml}\r
           recovery: { mode: "default" }
         });
       } catch (error) {
+        if (error instanceof QqApiError && error.code === "AUTH_EXPIRED" && auth.session) {
+          throw error;
+        }
+        this.ctx.log?.warn?.("[playback] 解析 QQ音乐播放地址异常", {
+          resourceId: String(resource.id || ""),
+          code: error instanceof QqApiError ? error.code : "INTERNAL",
+          message: error instanceof Error ? error.message : String(error)
+        });
         if (error instanceof QqApiError) {
           return this.ctx.playback.failure({
             code: error.code === "AUTH_REQUIRED" || error.code === "AUTH_EXPIRED" ? "AUTH_REQUIRED" : error.code === "PERMISSION_DENIED" ? "PERMISSION_DENIED" : error.code === "NOT_FOUND" ? "NOT_FOUND" : "NETWORK_ERROR",
@@ -16216,6 +17109,11 @@ ${commXml}\r
   function asArray4(val) {
     return Array.isArray(val) ? val : [];
   }
+  function rethrowAuthFailureIfSignedIn(err2, signedIn) {
+    if (signedIn && err2 instanceof QqApiError && (err2.code === "AUTH_EXPIRED" || err2.code === "PERMISSION_DENIED")) {
+      throw err2;
+    }
+  }
   var QqRecommendService = class {
     constructor(client, catalog, playlistApi, pluginId) {
       this.client = client;
@@ -16242,13 +17140,28 @@ ${commXml}\r
       }
       const signedIn = !!auth.session?.musickey;
       const [dailyTracks, radarResult, recommendedPlaylists, newTracks] = await Promise.all([
-        signedIn ? this.fetchDaily30Tracks(auth, operation).catch(() => []) : Promise.resolve([]),
-        this.fetchRadarTracks(auth, operation, false).catch(() => ({
-          title: "听歌雷达 · 猜你喜欢",
-          tracks: []
-        })),
-        this.fetchRecommendedPlaylists(auth, operation).catch(() => []),
-        this.fetchNewSongs(operation).catch(() => [])
+        signedIn ? this.fetchDaily30Tracks(auth, operation).catch((err2) => {
+          operation.signal.throwIfAborted();
+          rethrowAuthFailureIfSignedIn(err2, signedIn);
+          return [];
+        }) : Promise.resolve([]),
+        this.fetchRadarTracks(auth, operation, false).catch((err2) => {
+          operation.signal.throwIfAborted();
+          rethrowAuthFailureIfSignedIn(err2, signedIn);
+          return {
+            title: "听歌雷达 · 猜你喜欢",
+            tracks: []
+          };
+        }),
+        this.fetchRecommendedPlaylists(auth, operation).catch((err2) => {
+          operation.signal.throwIfAborted();
+          rethrowAuthFailureIfSignedIn(err2, signedIn);
+          return [];
+        }),
+        this.fetchNewSongs(operation).catch((err2) => {
+          operation.signal.throwIfAborted();
+          return [];
+        })
       ]);
       const bundle = {
         signedIn,
@@ -16260,6 +17173,14 @@ ${commXml}\r
         newTracks,
         updatedAt: Date.now()
       };
+      this.client.log("debug", "[recommend] QQ音乐首页推荐数据加载完成", {
+        signedIn,
+        uin: uinKey,
+        dailyCount: dailyTracks.length,
+        radarCount: radarResult.tracks.length,
+        playlistCount: recommendedPlaylists.length,
+        newTrackCount: newTracks.length
+      });
       this.cachedBundle = {
         cacheKey: uinKey,
         bundle,
@@ -16837,11 +17758,40 @@ ${commXml}\r
     libraryApi;
     activeFavoritesSync = null;
     likeSerialQueue = Promise.resolve();
+    suppressHeartHookUntil = 0;
+    recentMirroredMids = /* @__PURE__ */ new Map();
+    lastHeartErrorToastAt = 0;
+    isHeartEchoSuppressed(songMid) {
+      const now = Date.now();
+      if (now < this.suppressHeartHookUntil) return true;
+      const exp = this.recentMirroredMids.get(songMid);
+      if (exp && now < exp) return true;
+      if (exp) this.recentMirroredMids.delete(songMid);
+      return false;
+    }
+    markMirroredMids(mids) {
+      const exp = Date.now() + 12e3;
+      this.suppressHeartHookUntil = Math.max(this.suppressHeartHookUntil, Date.now() + 6e3);
+      for (const mid of mids) {
+        if (mid) this.recentMirroredMids.set(mid, exp);
+      }
+      if (this.recentMirroredMids.size > 4e3) {
+        const now = Date.now();
+        for (const [k, v] of this.recentMirroredMids) {
+          if (v <= now) this.recentMirroredMids.delete(k);
+        }
+      }
+    }
     /**
      * Queues a serialized heart/like write to QQ Music `"我喜欢"` (`dirId = 201`) triggered by `track.like` hook.
      */
     enqueueHeartSync(songMid, rawData, liked, operation) {
+      if (this.isHeartEchoSuppressed(songMid)) {
+        this.ctx.log?.debug?.("[sync] 忽略本地收藏镜像期间回弹的红心事件", { songMid, liked });
+        return this.likeSerialQueue;
+      }
       this.likeSerialQueue = this.likeSerialQueue.then(async () => {
+        if (this.isHeartEchoSuppressed(songMid)) return;
         const current = await this.ctx.accounts.current("tx");
         if (!current || current.expired) return;
         await this.auth.withAuthRetry(
@@ -16849,15 +17799,31 @@ ${commXml}\r
           true,
           (authCtx) => this.libraryApi.setTrackLiked(songMid, rawData, liked, authCtx, operation)
         );
+        this.ctx.log?.info?.("[sync] 红心状态已同步到 QQ音乐「我喜欢」", { songMid, liked });
         void this.ctx.ui.toast({
           level: "success",
           message: liked ? "已同步收藏到 QQ音乐「我喜欢」" : "已从 QQ音乐「我喜欢」移除"
         }).catch(() => {
         });
       }).catch((error) => {
-        this.ctx.log.warn("同步红心状态到 QQ音乐失败", {
-          message: error instanceof Error ? error.message : String(error)
+        const msg = error instanceof Error ? error.message : String(error);
+        this.ctx.log.warn("[sync] 同步红心状态到 QQ音乐失败", {
+          songMid,
+          liked,
+          code: error instanceof QqApiError ? error.code : "UNKNOWN",
+          message: msg
         });
+        const isPermDenied = error instanceof QqApiError && error.code === "PERMISSION_DENIED";
+        const isAuthExpired = error instanceof QqApiError && error.code === "AUTH_EXPIRED";
+        const now = Date.now();
+        if (!isPermDenied && !isAuthExpired && now - this.lastHeartErrorToastAt >= 8e3) {
+          this.lastHeartErrorToastAt = now;
+          void this.ctx.ui.toast({
+            level: "warning",
+            message: `同步红心到 QQ音乐失败：${msg}`
+          }).catch(() => {
+          });
+        }
       });
       return this.likeSerialQueue;
     }
@@ -16910,8 +17876,14 @@ ${commXml}\r
     async syncFavoritesToLocal(options, operation) {
       if (this.activeFavoritesSync) return this.activeFavoritesSync;
       const task = (async () => {
-        await this.client.ensurePermission(PERMISSION_KEYS.LIBRARY_READ, operation, true);
-        await this.client.ensurePermission(PERMISSION_KEYS.LIBRARY_WRITE, operation, true);
+        await this.client.ensurePermission(PERMISSION_KEYS.LIBRARY_READ, operation, {
+          notifyOnDenied: true,
+          contextLabel: "读取本地收藏列表"
+        });
+        await this.client.ensurePermission(PERMISSION_KEYS.LIBRARY_WRITE, operation, {
+          notifyOnDenied: true,
+          contextLabel: "写入本地收藏列表"
+        });
         const remote = await this.fetchAllQqPlaylistTracks("dir:201", operation);
         const remoteIds = new Set(remote.tracks.map((t) => t.ref.id));
         const favCap = await this.ctx.capabilities.get("favorites").catch(() => ({
@@ -16940,6 +17912,7 @@ ${commXml}\r
           const stale2 = localTxTracks.filter((t) => !remoteIds.has(t.ref.id));
           let addedToLocal2 = 0;
           if (toAdd.length > 0) {
+            this.markMirroredMids(toAdd.map((t) => t.ref.id));
             for (let i2 = 0; i2 < toAdd.length; i2 += 200) {
               await this.ctx.favorites.add(toAdd.slice(i2, i2 + 200), writeCall);
             }
@@ -16948,11 +17921,18 @@ ${commXml}\r
           let removedFromLocal2 = 0;
           const skippedRemoval2 = !!options.removeStale && stale2.length > 0 && !remote.complete;
           if (options.removeStale && stale2.length > 0 && remote.complete) {
+            this.markMirroredMids(stale2.map((t) => t.ref.id));
             for (let i2 = 0; i2 < stale2.length; i2 += 200) {
               await this.ctx.favorites.remove(stale2.slice(i2, i2 + 200), writeCall);
             }
             removedFromLocal2 = stale2.length;
           }
+          this.ctx.log?.info?.("[sync] QQ音乐「我喜欢」已同步至本地收藏", {
+            remoteTotal: remote.tracks.length,
+            addedToLocal: addedToLocal2,
+            removedFromLocal: removedFromLocal2,
+            complete: remote.complete
+          });
           return {
             remoteTotal: remote.tracks.length,
             addedToLocal: addedToLocal2,
@@ -17244,7 +18224,11 @@ ${commXml}\r
       playlistApi,
       libraryApi
     );
-    await authManager.ensureLoaded();
+    await Promise.all([client.ensureLoaded(), authManager.ensureLoaded()]);
+    ctx.log?.info?.("[plugin] QQ音乐插件已初始化", {
+      pluginId: ctx.plugin.id,
+      version: ctx.plugin.version
+    });
     const defaultConfig = await ctx.config.get().catch(() => ({}));
     let runtimeSettings = {
       syncLikeOnHeart: defaultConfig.syncLikeOnHeart !== false,
@@ -17266,6 +18250,15 @@ ${commXml}\r
     }
     let activeQrChallenge = null;
     let pendingCookieCredential = null;
+    let pendingCookieSession = null;
+    let hostLoginActive = false;
+    let standaloneReloginOpen = false;
+    let standaloneReloginPending = null;
+    let standalonePollTimer = null;
+    let standalonePollBusy = false;
+    let lastExpiryToastAt = 0;
+    let lastExpiryModalOpenAt = 0;
+    let lastBackgroundMaintenanceAt = 0;
     let loginCustomState = {
       channel: "qq",
       qrImage: "",
@@ -17459,6 +18452,7 @@ ${commXml}\r
         false,
         (auth) => recommendService.getDiscoverBundle(auth, op, forceRefresh)
       );
+      const expiredSession = bundle.signedIn ? null : await authManager.getExpiredActiveSession();
       const playlists = bundle.recommendedPlaylists.map((pl) => ({
         id: pl.ref.id,
         title: pl.title,
@@ -17473,6 +18467,8 @@ ${commXml}\r
         loaded: true,
         signedIn: bundle.signedIn,
         ...bundle.nickname ? { nickname: bundle.nickname } : {},
+        authExpired: Boolean(expiredSession),
+        ...expiredSession?.nickname ? { authExpiredAccountName: expiredSession.nickname } : { authExpiredAccountName: void 0 },
         radio: radioController.snapshot(),
         radarTitle: bundle.radarTitle || "听歌雷达",
         dailyTracks: bundle.dailyTracks.map(musicTrackToHubTrack),
@@ -17507,6 +18503,7 @@ ${commXml}\r
         credential: null
       }));
       const signedIn = !!authCtx.session?.musickey;
+      const expiredSession = signedIn ? null : await authManager.getExpiredActiveSession();
       let currentPlaying;
       const permStatus = (await ctx.permissions.query({ key: PERMISSION_KEYS.PLAYER_READ })).status;
       const canReadPlayer = permStatus === "granted" || !options?.silent && options?.interactive === true && permStatus !== "denied";
@@ -17545,16 +18542,28 @@ ${commXml}\r
         }
       }
       const localPlaylists = await syncService.listCeruPlaylists(op, { interactive: Boolean(options?.ensureLibraryRead) }).catch(() => []);
-      const vipLevel = authCtx.session?.vipLevel || "FREE";
+      const finalAuthCtx = await authManager.getAuthContext(op, { required: false }).catch(() => ({
+        session: null,
+        credential: null
+      }));
+      const finalSignedIn = !!finalAuthCtx.session?.musickey;
+      const finalExpiredSession = finalSignedIn ? null : await authManager.getExpiredActiveSession();
+      if (!finalSignedIn) {
+        cachedUserPlaylists = [];
+        cachedListeningReport = void 0;
+      }
+      const vipLevel = finalAuthCtx.session?.vipLevel || "FREE";
       const vipLabel = vipLevel === "SVIP" ? "超级会员 SVIP" : vipLevel === "VIP" ? "绿钻豪华版" : "普通用户";
       hubState = {
         ...hubState,
         ...patch,
-        signedIn,
-        account: signedIn && authCtx.session ? {
-          uin: authCtx.session.uin,
-          nickname: authCtx.session.nickname || authCtx.session.uin,
-          avatarUrl: authCtx.session.avatarUrl || "",
+        signedIn: finalSignedIn,
+        authExpired: Boolean(finalExpiredSession),
+        authExpiredAccountName: finalExpiredSession?.nickname || void 0,
+        account: finalSignedIn && finalAuthCtx.session ? {
+          uin: finalAuthCtx.session.uin,
+          nickname: finalAuthCtx.session.nickname || finalAuthCtx.session.uin,
+          avatarUrl: finalAuthCtx.session.avatarUrl || "",
           vipLevel,
           vipLabel
         } : void 0,
@@ -17600,13 +18609,31 @@ ${commXml}\r
           },
           async resolve(resource, quality, op) {
             if (runtimeSettings.syncListeningHistory) {
-              void client.ensurePermission(PERMISSION_KEYS.PLAYER_READ, op, true).catch(() => false);
+              void client.ensurePermission(PERMISSION_KEYS.PLAYER_READ, op, {
+                notifyOnDenied: false,
+                silentToast: true
+              }).catch(() => false);
             }
-            return authManager.withAuthRetry(
-              op,
-              false,
-              (auth) => playbackService.resolveTrack(resource, quality, runtimeSettings, auth, op)
-            );
+            try {
+              return await authManager.withAuthRetry(
+                op,
+                false,
+                (auth) => playbackService.resolveTrack(resource, quality, runtimeSettings, auth, op)
+              );
+            } catch (error) {
+              if (error instanceof QqApiError) {
+                return ctx.playback.failure({
+                  code: error.code === "AUTH_REQUIRED" || error.code === "AUTH_EXPIRED" ? "AUTH_REQUIRED" : error.code === "PERMISSION_DENIED" ? "PERMISSION_DENIED" : error.code === "NOT_FOUND" ? "NOT_FOUND" : "NETWORK_ERROR",
+                  message: error.message,
+                  recovery: { mode: "default" }
+                });
+              }
+              return ctx.playback.failure({
+                code: "INTERNAL",
+                message: error instanceof Error ? error.message : "解析 QQ音乐播放地址失败",
+                recovery: { mode: "default" }
+              });
+            }
           },
           async lyrics(resource, op) {
             return authManager.withAuthRetry(
@@ -17742,11 +18769,34 @@ ${commXml}\r
         }
       })
     );
-    async function initChallengeForChannel(channel, op) {
+    function stopStandaloneReloginPolling() {
+      if (standalonePollTimer) {
+        clearInterval(standalonePollTimer);
+        standalonePollTimer = null;
+      }
+      standalonePollBusy = false;
+    }
+    async function initChallengeForChannel(channel, op, reason) {
+      const credPerm = await ctx.permissions.query({ key: PERMISSION_KEYS.CREDENTIAL });
+      if (credPerm.status === "denied") {
+        const msg = client.notifyPermissionMissing(
+          PERMISSION_KEYS.CREDENTIAL,
+          "登录并保存 QQ音乐账号凭据",
+          { force: true }
+        );
+        await publishLoginModalState({
+          channel,
+          status: "error",
+          message: msg,
+          ...reason !== void 0 ? { reason } : {}
+        });
+        throw new QqApiError("PERMISSION_DENIED", msg);
+      }
       await publishLoginModalState({
         channel,
         status: "loading",
-        message: channel === "qq" ? "正在获取 QQ 官方登录二维码…" : "正在获取微信官方登录二维码…"
+        message: channel === "qq" ? "正在获取 QQ 官方登录二维码…" : "正在获取微信官方登录二维码…",
+        ...reason !== void 0 ? { reason } : {}
       });
       try {
         const challenge = channel === "qq" ? await authManager.createQqQrChallenge(op) : await authManager.createWxQrChallenge(op);
@@ -17756,23 +18806,247 @@ ${commXml}\r
           qrImage: challenge.qrImage,
           status: "waiting",
           message: "",
-          expiresAt: challenge.expiresAt
+          expiresAt: challenge.expiresAt,
+          ...reason !== void 0 ? { reason } : {}
         });
         return challenge;
       } catch (error) {
         await publishLoginModalState({
           channel,
           status: "error",
-          message: error instanceof Error ? error.message : "获取二维码失败，请刷新重试"
+          message: error instanceof Error ? error.message : "获取二维码失败，请刷新重试",
+          ...reason !== void 0 ? { reason } : {}
         });
         throw error;
       }
     }
+    async function completeStandaloneRelogin(session, op) {
+      stopStandaloneReloginPolling();
+      const { session: adopted } = await authManager.adoptStandaloneReloginSession(session, op);
+      standaloneReloginPending = null;
+      standaloneReloginOpen = false;
+      pendingCookieCredential = null;
+      pendingCookieSession = null;
+      activeQrChallenge = null;
+      await publishLoginModalState({
+        status: "confirmed",
+        message: "重新登录成功，已恢复 QQ音乐账号会话",
+        reason: ""
+      });
+      await ctx.ui.closeView("login").catch(() => {
+      });
+      void ctx.ui.toast({
+        level: "success",
+        message: `已恢复 QQ音乐登录：${adopted.nickname || adopted.uin}`
+      }).catch(() => {
+      });
+      recommendService.invalidate();
+      playlistApi.invalidatePlaylistCache();
+      profileCardDetailCache.clear();
+      cachedUserPlaylists = [];
+      lastPlaylistsSyncAt = 0;
+      cachedListeningReport = void 0;
+      lastReportSyncAt = 0;
+      void ctx.entries.invalidate().catch(() => {
+      });
+      void refreshHubState(systemOperation(), {}, { forcePlaylists: true }).catch(() => {
+      });
+      void refreshRecommendState(systemOperation(), true).catch(() => {
+      });
+      void publishSettingsViewState(systemOperation()).catch(() => {
+      });
+    }
+    async function openStandaloneReloginModal(notice, options) {
+      if (hostLoginActive) return false;
+      const now = Date.now();
+      if (!options?.manual && (standaloneReloginOpen || now - lastExpiryModalOpenAt < 2e4)) {
+        return standaloneReloginOpen;
+      }
+      lastExpiryModalOpenAt = now;
+      standaloneReloginPending = notice;
+      pendingCookieCredential = null;
+      pendingCookieSession = null;
+      const who = notice.nickname || notice.uin ? `账号「${notice.nickname || notice.uin}」` : "当前 QQ音乐账号";
+      const reasonText = `${who}登录已过期且自动续期失败，请重新扫码或粘贴 Cookie 登录`;
+      await initChallengeForChannel("qq", systemOperation(), reasonText).catch(() => null);
+      try {
+        if (typeof ctx.ui.openView !== "function") {
+          throw new Error("openView unavailable");
+        }
+        await ctx.ui.openView("login");
+        standaloneReloginOpen = true;
+        ctx.log?.info?.("[auth] 已自动弹出 QQ音乐重新登录窗口", {
+          connectionId: notice.connectionId || "",
+          uin: notice.uin || "",
+          manual: Boolean(options?.manual)
+        });
+      } catch (err2) {
+        standaloneReloginOpen = false;
+        ctx.log?.warn?.("[auth] 打开独立重新登录弹窗失败，回退通知宿主账号过期状态", {
+          message: err2 instanceof Error ? err2.message : String(err2)
+        });
+        if (notice.connectionId && notice.credential) {
+          await ctx.accounts.reportExpired(ACCOUNT_ID, notice.connectionId, notice.credential).catch(() => false);
+        }
+        return false;
+      }
+      stopStandaloneReloginPolling();
+      standalonePollTimer = setInterval(() => {
+        if (!standaloneReloginOpen || hostLoginActive || standalonePollBusy) return;
+        standalonePollBusy = true;
+        const pollOp = systemOperation();
+        void (async () => {
+          if (pendingCookieSession) {
+            const verified = pendingCookieSession;
+            pendingCookieSession = null;
+            pendingCookieCredential = null;
+            await completeStandaloneRelogin(verified, pollOp);
+            return;
+          }
+          if (loginCustomState.channel === "cookie" || !activeQrChallenge) return;
+          if (Date.now() > activeQrChallenge.expiresAt) {
+            await publishLoginModalState({
+              status: "expired",
+              message: "二维码已过期，请点击「刷新二维码」"
+            });
+            return;
+          }
+          const res = activeQrChallenge.channel === "qq" ? await authManager.pollQqQrChallenge(activeQrChallenge, pollOp) : await authManager.pollWxQrChallenge(activeQrChallenge, pollOp);
+          if (res.status === "expired") {
+            await publishLoginModalState({
+              status: "expired",
+              message: "二维码已过期，请点击「刷新二维码」"
+            });
+          } else if (res.status === "scanned") {
+            await publishLoginModalState({
+              status: "scanned",
+              message: "已扫码，请在手机上确认登录"
+            });
+          } else if (res.status === "done") {
+            await completeStandaloneRelogin(res.session, pollOp);
+          }
+        })().catch((err2) => {
+          ctx.log?.warn?.("[auth] 独立重新登录轮询异常", {
+            message: err2 instanceof Error ? err2.message : String(err2)
+          });
+        }).finally(() => {
+          standalonePollBusy = false;
+        });
+      }, 1600);
+      standalonePollTimer.unref?.();
+      return true;
+    }
+    if (ctx.ui?.views && typeof ctx.ui.views.on === "function") {
+      ctx.effects.add(
+        ctx.ui.views.on("mounted", ({ viewId }) => {
+          if ((viewId === "hub" || viewId === "recommend") && Date.now() - lastBackgroundMaintenanceAt >= 10 * 6e4) {
+            lastBackgroundMaintenanceAt = Date.now();
+            void authManager.runBackgroundMaintenance(systemOperation(), "focus").catch(() => {
+            });
+          }
+        })
+      );
+      ctx.effects.add(
+        ctx.ui.views.on("unmounted", ({ viewId }) => {
+          if (viewId === "login" && standaloneReloginOpen) {
+            standaloneReloginOpen = false;
+            stopStandaloneReloginPolling();
+            ctx.log?.info?.("[auth] 用户关闭了独立重新登录窗口，保留待重新登录提醒入口");
+          }
+        })
+      );
+    }
+    authManager.setAuthLifecycleHooks({
+      async onSessionRefreshed(refreshed) {
+        ctx.log?.info?.("[auth] 会话自动续期完成，正在同步插件视图缓存", {
+          uin: refreshed.uin,
+          connectionId: refreshed.connectionId || ""
+        });
+        recommendService.invalidate();
+        playlistApi.invalidatePlaylistCache();
+        void refreshHubState(
+          systemOperation(),
+          { authExpired: false, authExpiredAccountName: void 0 },
+          { silent: true }
+        ).catch(() => {
+        });
+        void refreshRecommendState(systemOperation(), false).catch(() => {
+        });
+        void publishSettingsViewState(systemOperation()).catch(() => {
+        });
+      },
+      async onAuthExpired(notice) {
+        recommendService.invalidate();
+        playlistApi.invalidatePlaylistCache();
+        profileCardDetailCache.clear();
+        cachedUserPlaylists = [];
+        lastPlaylistsSyncAt = 0;
+        cachedListeningReport = void 0;
+        lastReportSyncAt = 0;
+        void radioController.stop(false).catch(() => {
+        });
+        void ctx.entries.invalidate().catch(() => {
+        });
+        const expiredName = notice.nickname || notice.uin || void 0;
+        hubState = {
+          ...hubState,
+          signedIn: false,
+          authExpired: true,
+          authExpiredAccountName: expiredName,
+          account: void 0,
+          qqPlaylists: [],
+          listeningReport: void 0
+        };
+        discoverState = {
+          ...discoverState,
+          signedIn: false,
+          nickname: void 0,
+          authExpired: true,
+          authExpiredAccountName: expiredName,
+          dailyTracks: []
+        };
+        await Promise.all([
+          ctx.ui.views.setState("hub", hubState).catch(() => {
+          }),
+          ctx.ui.views.setState("recommend", discoverState).catch(() => {
+          }),
+          publishSettingsViewState(systemOperation()).catch(() => {
+          })
+        ]);
+        const now = Date.now();
+        if (now - lastExpiryToastAt >= 15e3) {
+          lastExpiryToastAt = now;
+          const label = expiredName ? `「${expiredName}」` : "";
+          void ctx.ui.toast({
+            level: "warning",
+            message: `QQ音乐账号${label}登录已过期且自动续期失败，请重新登录`
+          }).catch(() => {
+          });
+        }
+        await openStandaloneReloginModal(notice);
+      }
+    });
     ctx.effects.add(
       ctx.accounts.register(ACCOUNT_ID, {
         async login(request, op) {
+          stopStandaloneReloginPolling();
+          standaloneReloginOpen = false;
+          standaloneReloginPending = null;
           pendingCookieCredential = null;
+          pendingCookieSession = null;
           activeQrChallenge = null;
+          await publishLoginModalState({ reason: "" });
+          const credGrant = await ctx.permissions.query({ key: PERMISSION_KEYS.CREDENTIAL });
+          if (credGrant.status === "denied") {
+            const msg = client.notifyPermissionMissing(
+              PERMISSION_KEYS.CREDENTIAL,
+              "登录并保存 QQ音乐账号凭据",
+              { force: true }
+            );
+            if (request.method === "form") {
+              throw new QqApiError("PERMISSION_DENIED", msg);
+            }
+          }
           if (request.method === "form") {
             const submitted = await request.auth.form({
               fields: [
@@ -17784,8 +19058,15 @@ ${commXml}\r
               ]
             });
             if (!submitted) return null;
+            await client.ensurePermission(PERMISSION_KEYS.CREDENTIAL, op, {
+              notifyOnDenied: true,
+              contextLabel: "使用 Cookie 登录 QQ音乐",
+              forceToast: true
+            });
             const parsed = parseUserCookieInput(submitted.cookie);
-            const verified = await authManager.enrichProfileAndVip(parsed, null, op);
+            const verified = await authManager.enrichProfileAndVip(parsed, null, op, {
+              preLoginVerify: true
+            });
             const cookieString = authManager.stageLoginSession(verified);
             return {
               credential: cookieString,
@@ -17795,84 +19076,113 @@ ${commXml}\r
               }
             };
           }
+          hostLoginActive = true;
+          op.signal.addEventListener(
+            "abort",
+            () => {
+              hostLoginActive = false;
+            },
+            { once: true }
+          );
           let initialPng = createFallbackPngDataUrl();
           try {
-            const qqChallenge = await initChallengeForChannel("qq", op);
+            const qqChallenge = await initChallengeForChannel("qq", op, "");
             initialPng = qqChallenge.qrImage;
           } catch {
           }
-          return request.auth.qrcode({
-            image: initialPng,
-            view: "login",
-            expiresInMs: 3e5,
-            async poll(pollOp) {
-              pollOp.signal.throwIfAborted();
-              if (pendingCookieCredential) {
-                const cred = pendingCookieCredential;
-                pendingCookieCredential = null;
-                await publishLoginModalState({
-                  status: "confirmed",
-                  message: "Cookie 验证通过，正在完成登录…"
-                });
-                return {
-                  status: "done",
-                  credential: cred,
-                  binding: {
-                    origin: "https://u.y.qq.com",
-                    sendAs: "cookie"
-                  }
-                };
-              }
-              if (loginCustomState.channel === "cookie" || !activeQrChallenge) {
-                return { status: "waiting" };
-              }
-              if (Date.now() > activeQrChallenge.expiresAt) {
-                await publishLoginModalState({
-                  status: "expired",
-                  message: "二维码已过期，请点击「刷新二维码」"
-                });
-                return { status: "waiting" };
-              }
-              try {
-                const res = activeQrChallenge.channel === "qq" ? await authManager.pollQqQrChallenge(activeQrChallenge, pollOp) : await authManager.pollWxQrChallenge(activeQrChallenge, pollOp);
-                if (res.status === "expired") {
-                  await publishLoginModalState({
-                    status: "expired",
-                    message: "二维码已过期，请点击「刷新二维码」"
+          try {
+            return await request.auth.qrcode({
+              image: initialPng,
+              view: "login",
+              expiresInMs: 3e5,
+              async poll(pollOp) {
+                pollOp.signal.throwIfAborted();
+                if (pendingCookieCredential) {
+                  await client.ensurePermission(PERMISSION_KEYS.CREDENTIAL, pollOp, {
+                    notifyOnDenied: true,
+                    contextLabel: "保存 QQ音乐登录凭据",
+                    forceToast: true
                   });
-                  return { status: "waiting" };
-                }
-                if (res.status === "scanned") {
-                  await publishLoginModalState({
-                    status: "scanned",
-                    message: "已扫码，请在手机上确认登录"
-                  });
-                  return { status: "scanned" };
-                }
-                if (res.status === "done") {
+                  const cred = pendingCookieCredential;
+                  pendingCookieCredential = null;
+                  pendingCookieSession = null;
                   await publishLoginModalState({
                     status: "confirmed",
-                    message: "登录成功，正在同步账号资料…"
+                    message: "Cookie 验证通过，正在完成登录…"
                   });
                   return {
                     status: "done",
-                    credential: res.cookieString,
+                    credential: cred,
                     binding: {
                       origin: "https://u.y.qq.com",
                       sendAs: "cookie"
                     }
                   };
                 }
-                return { status: "waiting" };
-              } catch (error) {
-                pollOp.signal.throwIfAborted();
-                ctx.log.warn("轮询 QQ/微信登录状态失败", {
-                  message: error instanceof Error ? error.message : String(error)
-                });
-                return { status: "waiting" };
+                if (loginCustomState.channel === "cookie" || !activeQrChallenge) {
+                  return { status: "waiting" };
+                }
+                if (Date.now() > activeQrChallenge.expiresAt) {
+                  await publishLoginModalState({
+                    status: "expired",
+                    message: "二维码已过期，请点击「刷新二维码」"
+                  });
+                  return { status: "waiting" };
+                }
+                try {
+                  const res = activeQrChallenge.channel === "qq" ? await authManager.pollQqQrChallenge(activeQrChallenge, pollOp) : await authManager.pollWxQrChallenge(activeQrChallenge, pollOp);
+                  if (res.status === "expired") {
+                    await publishLoginModalState({
+                      status: "expired",
+                      message: "二维码已过期，请点击「刷新二维码」"
+                    });
+                    return { status: "waiting" };
+                  }
+                  if (res.status === "scanned") {
+                    await publishLoginModalState({
+                      status: "scanned",
+                      message: "已扫码，请在手机上确认登录"
+                    });
+                    return { status: "scanned" };
+                  }
+                  if (res.status === "done") {
+                    await client.ensurePermission(PERMISSION_KEYS.CREDENTIAL, pollOp, {
+                      notifyOnDenied: true,
+                      contextLabel: "完成 QQ音乐扫码登录",
+                      forceToast: true
+                    });
+                    await publishLoginModalState({
+                      status: "confirmed",
+                      message: "登录成功，正在同步账号资料…"
+                    });
+                    return {
+                      status: "done",
+                      credential: res.cookieString,
+                      binding: {
+                        origin: "https://u.y.qq.com",
+                        sendAs: "cookie"
+                      }
+                    };
+                  }
+                  return { status: "waiting" };
+                } catch (error) {
+                  pollOp.signal.throwIfAborted();
+                  const msg = error instanceof Error ? error.message : String(error);
+                  ctx.log.warn("[auth] 轮询 QQ/微信登录状态失败", { message: msg });
+                  if (error instanceof QqApiError && error.code === "PERMISSION_DENIED") {
+                    activeQrChallenge = null;
+                    await publishLoginModalState({
+                      status: "error",
+                      message: msg
+                    });
+                  }
+                  return { status: "waiting" };
+                }
               }
-            }
-          });
+            });
+          } finally {
+            hostLoginActive = false;
+          }
         },
         history: {
           async list(account, request, op) {
@@ -17914,6 +19224,9 @@ ${commXml}\r
           return authManager.validateConnection(account.id, account.credential, op);
         },
         async logout(account, op) {
+          stopStandaloneReloginPolling();
+          standaloneReloginOpen = false;
+          standaloneReloginPending = null;
           await authManager.removeConnection(account.id, account.credential, op);
           recommendService.invalidate();
           playlistApi.invalidatePlaylistCache();
@@ -18935,13 +20248,51 @@ ${commXml}\r
       return { ok: true, channel: ch };
     });
     registerAction("login.submitCookie", async (input, op) => {
+      await client.ensurePermission(PERMISSION_KEYS.CREDENTIAL, op, {
+        notifyOnDenied: true,
+        contextLabel: "使用 Cookie 登录 QQ音乐",
+        forceToast: true
+      });
       const parsed = parseUserCookieInput(String(input?.cookie || ""));
-      const verified = await authManager.enrichProfileAndVip(parsed, null, op);
+      const verified = await authManager.enrichProfileAndVip(parsed, null, op, {
+        preLoginVerify: true
+      });
+      if (standaloneReloginOpen && !hostLoginActive) {
+        await completeStandaloneRelogin(verified, op);
+        return {
+          ok: true,
+          message: `验证成功：${verified.nickname || verified.uin}，已恢复登录状态`
+        };
+      }
+      pendingCookieSession = verified;
       pendingCookieCredential = authManager.stageLoginSession(verified);
       return {
         ok: true,
         message: `验证成功：${verified.nickname || verified.uin}，正在写入账号保险箱…`
       };
+    });
+    registerAction("ui.toast", async (input) => {
+      const rawLevel = String(input?.level || "info");
+      const level = rawLevel === "success" || rawLevel === "warning" || rawLevel === "error" ? rawLevel : "info";
+      const message = String(input?.message || "").trim();
+      if (!message) return { ok: false };
+      await ctx.ui.toast({ level, message }).catch(() => {
+      });
+      return { ok: true };
+    });
+    registerAction("auth.openRelogin", async () => {
+      const expired = await authManager.getExpiredActiveSession();
+      const opened = await openStandaloneReloginModal(
+        {
+          connectionId: expired?.connectionId,
+          uin: expired?.uin,
+          nickname: expired?.nickname,
+          hasRefreshKey: false,
+          reason: "用户手动触发重新登录"
+        },
+        { manual: true }
+      );
+      return { ok: opened };
     });
     registerAction("hub.open", async (input, op) => {
       const rawTab = input?.tab === "sync" ? "library" : input?.tab;
@@ -19020,6 +20371,11 @@ ${commXml}\r
       return st;
     });
     registerAction("hub.poll", async (input, op) => {
+      if (Date.now() - lastBackgroundMaintenanceAt >= 10 * 6e4) {
+        lastBackgroundMaintenanceAt = Date.now();
+        void authManager.runBackgroundMaintenance(systemOperation(), "poll").catch(() => {
+        });
+      }
       const rawTab = input?.tab === "sync" ? "library" : input?.tab;
       const targetTab = ["explore", "report", "library", "settings"].includes(
         rawTab
@@ -19456,7 +20812,15 @@ ${commXml}\r
         };
       })
     );
+    const tokenKeeperTimer = setInterval(() => {
+      lastBackgroundMaintenanceAt = Date.now();
+      void authManager.runBackgroundMaintenance(systemOperation(), "timer").catch(() => {
+      });
+    }, 30 * 6e4);
+    tokenKeeperTimer.unref?.();
     ctx.effects.add(() => {
+      clearInterval(tokenKeeperTimer);
+      stopStandaloneReloginPolling();
       if (silentPlaylistsTimer) {
         clearTimeout(silentPlaylistsTimer);
         silentPlaylistsTimer = null;
@@ -19480,12 +20844,12 @@ return __ceru_entry.default(ctx);
 const ViewLoginSurface = /* @ceru-self-contained */ function ViewLoginSurface(__ceruDeps){
 const _defineComponent3 = __ceruDeps.vue["defineComponent"];
 const _unref2 = __ceruDeps.vue["unref"];
-const _createVNode = __ceruDeps.vue["createVNode"];
-const _createElementVNode2 = __ceruDeps.vue["createElementVNode"];
-const _createCommentVNode3 = __ceruDeps.vue["createCommentVNode"];
+const _toDisplayString2 = __ceruDeps.vue["toDisplayString"];
 const _openBlock3 = __ceruDeps.vue["openBlock"];
 const _createElementBlock3 = __ceruDeps.vue["createElementBlock"];
-const _toDisplayString2 = __ceruDeps.vue["toDisplayString"];
+const _createCommentVNode3 = __ceruDeps.vue["createCommentVNode"];
+const _createVNode = __ceruDeps.vue["createVNode"];
+const _createElementVNode2 = __ceruDeps.vue["createElementVNode"];
 const _createBlock2 = __ceruDeps.vue["createBlock"];
 const _withCtx = __ceruDeps.vue["withCtx"];
 const _Transition = __ceruDeps.vue["Transition"];
@@ -19791,33 +21155,30 @@ var __ceru_component2 = /* @__PURE__ */ _defineComponent2({
 __ceru_component2.__scopeId = "data-v-7242a05de009";
 var UiButton_default = __ceru_component2;
 var _hoisted_13 = ["data-theme"];
-var _hoisted_22 = { class: "am-login-tabs" };
-var _hoisted_3 = { class: "am-qr-card" };
-var _hoisted_4 = ["src"];
-var _hoisted_5 = {
+var _hoisted_22 = {
+  key: 0,
+  class: "am-relogin-reason"
+};
+var _hoisted_3 = { class: "am-login-tabs" };
+var _hoisted_4 = { class: "am-qr-card" };
+var _hoisted_5 = ["src"];
+var _hoisted_6 = {
   key: 1,
   class: "am-qr-placeholder"
 };
-var _hoisted_6 = {
+var _hoisted_7 = {
   key: 0,
   class: "am-qr-mask ok"
 };
-var _hoisted_7 = {
+var _hoisted_8 = {
   key: 1,
   class: "am-qr-mask expired"
 };
-var _hoisted_8 = {
+var _hoisted_9 = {
   key: "cookie",
   class: "am-cookie-stage"
 };
-var _hoisted_9 = {
-  key: 0,
-  class: "am-login-hint err"
-};
-var _hoisted_10 = {
-  key: 1,
-  class: "am-login-hint"
-};
+var _hoisted_10 = { class: "am-login-hint" };
 var _hoisted_11 = { class: "am-login-foot" };
 var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
   __name: "LoginModal",
@@ -19828,6 +21189,9 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
     const switchChannelAction = useAction("login.switchChannel");
     const refreshQrAction = useAction("login.refreshQr");
     const submitCookieAction = useAction("login.submitCookie");
+    const toastAction = useAction(
+      "ui.toast"
+    );
     const channelOptions = [
       { value: "qq", label: "QQ \u626B\u7801" },
       { value: "wx", label: "\u5FAE\u4FE1\u626B\u7801" },
@@ -19835,14 +21199,19 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
     ];
     const cookieInput = ref2("");
     const busy = ref2(false);
-    const localError = ref2("");
+    function notifyError(err) {
+      const msg = (err instanceof Error ? err.message : String(err || "")).trim();
+      if (!msg || /^未开启「.+?」权限/.test(msg)) return;
+      void toastAction({ level: "error", message: msg }).catch(() => {
+      });
+    }
     const currentChannel = computed(
       () => state.value?.custom?.channel || "qq"
     );
+    const reloginReason = computed(() => String(state.value?.custom?.reason || "").trim());
     const qrSrc = computed(() => state.value?.custom?.qrImage || state.value?.qrImage || "");
     const qrStatus = computed(() => state.value?.custom?.status || state.value?.status || "waiting");
     const statusText = computed(() => {
-      if (localError.value) return localError.value;
       if (state.value?.custom?.message) return state.value.custom.message;
       if (state.value?.error) return state.value.error;
       if (currentChannel.value === "qq") return "\u6253\u5F00\u624B\u673A QQ \u626B\u4E00\u626B\u6388\u6743\u767B\u5F55";
@@ -19852,24 +21221,22 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
     async function handleSelectChannel(val) {
       const ch = val === "wx" ? "wx" : val === "cookie" ? "cookie" : "qq";
       if (busy.value || currentChannel.value === ch) return;
-      localError.value = "";
       busy.value = true;
       try {
         await switchChannelAction({ channel: ch });
       } catch (err) {
-        localError.value = err instanceof Error ? err.message : String(err);
+        notifyError(err);
       } finally {
         busy.value = false;
       }
     }
     async function handleRefreshQr() {
       if (busy.value) return;
-      localError.value = "";
       busy.value = true;
       try {
         await refreshQrAction();
       } catch (err) {
-        localError.value = err instanceof Error ? err.message : String(err);
+        notifyError(err);
       } finally {
         busy.value = false;
       }
@@ -19877,15 +21244,22 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
     async function handleCookieSubmit() {
       const raw = cookieInput.value.trim();
       if (!raw) {
-        localError.value = "\u8BF7\u5148\u7C98\u8D34\u6709\u6548\u7684 QQ\u97F3\u4E50 Cookie \u6216 JSON \u51ED\u636E";
+        void toastAction({
+          level: "warning",
+          message: "\u8BF7\u5148\u7C98\u8D34\u6709\u6548\u7684 QQ\u97F3\u4E50 Cookie \u6216 JSON \u51ED\u636E"
+        }).catch(() => {
+        });
         return;
       }
-      localError.value = "";
       busy.value = true;
       try {
-        await submitCookieAction({ cookie: raw });
+        const res = await submitCookieAction({ cookie: raw });
+        if (res?.message) {
+          void toastAction({ level: "success", message: res.message }).catch(() => {
+          });
+        }
       } catch (err) {
-        localError.value = err instanceof Error ? err.message : String(err);
+        notifyError(err);
       } finally {
         busy.value = false;
       }
@@ -19899,7 +21273,14 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
         class: "am-login-shell",
         "data-theme": _unref2(theme)
       }, [
-        _createElementVNode2("div", _hoisted_22, [
+        reloginReason.value ? (_openBlock3(), _createElementBlock3(
+          "div",
+          _hoisted_22,
+          _toDisplayString2(reloginReason.value),
+          1
+          /* TEXT */
+        )) : _createCommentVNode3("v-if", true),
+        _createElementVNode2("div", _hoisted_3, [
           _createVNode(UiTabs_default, {
             "model-value": currentChannel.value,
             options: channelOptions,
@@ -19915,13 +21296,13 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
               key: currentChannel.value,
               class: "am-qr-stage"
             }, [
-              _createElementVNode2("div", _hoisted_3, [
+              _createElementVNode2("div", _hoisted_4, [
                 qrSrc.value ? (_openBlock3(), _createElementBlock3("img", {
                   key: 0,
                   src: qrSrc.value,
                   alt: "\u767B\u5F55\u4E8C\u7EF4\u7801",
                   class: "am-qr-img"
-                }, null, 8, _hoisted_4)) : (_openBlock3(), _createElementBlock3("div", _hoisted_5, [
+                }, null, 8, _hoisted_5)) : (_openBlock3(), _createElementBlock3("div", _hoisted_6, [
                   _createVNode(_unref2(QrCode), { size: 36 }),
                   _cache[1] || (_cache[1] = _createElementVNode2(
                     "span",
@@ -19933,7 +21314,7 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
                 ])),
                 _createVNode(_Transition, { name: "am-fade-slide" }, {
                   default: _withCtx(() => [
-                    qrStatus.value === "scanned" ? (_openBlock3(), _createElementBlock3("div", _hoisted_6, [
+                    qrStatus.value === "scanned" ? (_openBlock3(), _createElementBlock3("div", _hoisted_7, [
                       _createVNode(_unref2(CircleCheck), { size: 28 }),
                       _cache[2] || (_cache[2] = _createElementVNode2(
                         "strong",
@@ -19949,7 +21330,7 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
                         -1
                         /* CACHED */
                       ))
-                    ])) : qrStatus.value === "expired" || qrStatus.value === "error" ? (_openBlock3(), _createElementBlock3("div", _hoisted_7, [
+                    ])) : qrStatus.value === "expired" || qrStatus.value === "error" ? (_openBlock3(), _createElementBlock3("div", _hoisted_8, [
                       _createElementVNode2(
                         "span",
                         null,
@@ -19989,7 +21370,7 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
               _createElementVNode2(
                 "p",
                 {
-                  class: _normalizeClass3(["am-login-hint", { err: !!localError.value || qrStatus.value === "error" }])
+                  class: _normalizeClass3(["am-login-hint", { err: qrStatus.value === "error" }])
                 },
                 _toDisplayString2(statusText.value),
                 3
@@ -20017,7 +21398,7 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
                 _: 1
                 /* STABLE */
               }, 8, ["loading"])
-            ])) : (_openBlock3(), _createElementBlock3("div", _hoisted_8, [
+            ])) : (_openBlock3(), _createElementBlock3("div", _hoisted_9, [
               _withDirectives(_createElementVNode2(
                 "textarea",
                 {
@@ -20032,13 +21413,7 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
               ), [
                 [_vModelText, cookieInput.value]
               ]),
-              localError.value ? (_openBlock3(), _createElementBlock3(
-                "p",
-                _hoisted_9,
-                _toDisplayString2(localError.value),
-                1
-                /* TEXT */
-              )) : (_openBlock3(), _createElementBlock3("p", _hoisted_10, [
+              _createElementVNode2("p", _hoisted_10, [
                 _createVNode(_unref2(KeyRound), {
                   size: 12,
                   style: { "vertical-align": "-1px", "margin-right": "4px" }
@@ -20048,7 +21423,7 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
                   -1
                   /* CACHED */
                 ))
-              ])),
+              ]),
               _createVNode(UiButton_default, {
                 variant: "primary",
                 size: "lg",
@@ -20085,24 +21460,24 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
     };
   }
 });
-__ceru_component3.__scopeId = "data-v-b0d8baa56357";
+__ceru_component3.__scopeId = "data-v-d0d1703f2595";
 var LoginModal_default = __ceru_component3;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-login-shell[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 16px;\n  padding: 12px 14px 10px;\n}\n.am-login-tabs[data-v-b0d8baa56357] {\n  display: flex;\n  justify-content: center;\n  width: 100%;\n}\n.am-qr-stage[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n}\n.am-qr-card[data-v-b0d8baa56357] {\n  position: relative;\n  width: 196px;\n  height: 196px;\n  padding: 12px;\n  border-radius: 18px;\n  background: #ffffff;\n  box-shadow: var(--am-cover-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n}\n.am-qr-img[data-v-b0d8baa56357] {\n  width: 100%;\n  height: 100%;\n  object-fit: contain;\n  display: block;\n}\n.am-qr-placeholder[data-v-b0d8baa56357] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  color: #71717a;\n  font-size: 12px;\n}\n.am-qr-mask[data-v-b0d8baa56357] {\n  position: absolute;\n  inset: 0;\n  background: rgba(255, 255, 255, 0.92);\n  backdrop-filter: blur(8px);\n  -webkit-backdrop-filter: blur(8px);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 7px;\n  padding: 14px;\n  text-align: center;\n  color: #18181b;\n  font-size: 12.5px;\n}\n.am-qr-mask.ok[data-v-b0d8baa56357] {\n  color: #059669;\n}\n.am-cookie-stage[data-v-b0d8baa56357] {\n  width: 100%;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.am-login-hint[data-v-b0d8baa56357] {\n  margin: 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  text-align: center;\n  line-height: 1.45;\n}\n.am-login-hint.err[data-v-b0d8baa56357] {\n  color: var(--am-danger);\n}\n.am-login-foot[data-v-b0d8baa56357] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  color: var(--am-fg-muted);\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(LoginModal_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-login-shell[data-v-d0d1703f2595] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 14px;\n  padding: 12px 14px 10px;\n}\n.am-relogin-reason[data-v-d0d1703f2595] {\n  width: 100%;\n  padding: 8px 12px;\n  border-radius: 10px;\n  border: 1px solid color-mix(in srgb, var(--am-gold) 32%, transparent);\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n  font-size: 12px;\n  line-height: 1.45;\n  text-align: center;\n}\n.am-login-tabs[data-v-d0d1703f2595] {\n  display: flex;\n  justify-content: center;\n  width: 100%;\n}\n.am-qr-stage[data-v-d0d1703f2595] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n}\n.am-qr-card[data-v-d0d1703f2595] {\n  position: relative;\n  width: 196px;\n  height: 196px;\n  padding: 12px;\n  border-radius: 18px;\n  background: #ffffff;\n  box-shadow: var(--am-cover-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n}\n.am-qr-img[data-v-d0d1703f2595] {\n  width: 100%;\n  height: 100%;\n  object-fit: contain;\n  display: block;\n}\n.am-qr-placeholder[data-v-d0d1703f2595] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  color: #71717a;\n  font-size: 12px;\n}\n.am-qr-mask[data-v-d0d1703f2595] {\n  position: absolute;\n  inset: 0;\n  background: rgba(255, 255, 255, 0.92);\n  backdrop-filter: blur(8px);\n  -webkit-backdrop-filter: blur(8px);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 7px;\n  padding: 14px;\n  text-align: center;\n  color: #18181b;\n  font-size: 12.5px;\n}\n.am-qr-mask.ok[data-v-d0d1703f2595] {\n  color: #059669;\n}\n.am-cookie-stage[data-v-d0d1703f2595] {\n  width: 100%;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.am-login-hint[data-v-d0d1703f2595] {\n  margin: 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  text-align: center;\n  line-height: 1.45;\n}\n.am-login-hint.err[data-v-d0d1703f2595] {\n  color: var(--am-danger);\n}\n.am-login-foot[data-v-d0d1703f2595] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  color: var(--am-fg-muted);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(LoginModal_default,bridge);};};
 
 // Visible plugin surface: recommend
 const ViewRecommendSurface = /* @ceru-self-contained */ function ViewRecommendSurface(__ceruDeps){
 const _defineComponent6 = __ceruDeps.vue["defineComponent"];
 const _unref5 = __ceruDeps.vue["unref"];
 const _createCommentVNode6 = __ceruDeps.vue["createCommentVNode"];
-const _createElementVNode5 = __ceruDeps.vue["createElementVNode"];
 const _toDisplayString5 = __ceruDeps.vue["toDisplayString"];
-const _openBlock6 = __ceruDeps.vue["openBlock"];
-const _createBlock4 = __ceruDeps.vue["createBlock"];
+const _createElementVNode5 = __ceruDeps.vue["createElementVNode"];
 const _withCtx2 = __ceruDeps.vue["withCtx"];
 const _createVNode3 = __ceruDeps.vue["createVNode"];
+const _openBlock6 = __ceruDeps.vue["openBlock"];
+const _createElementBlock6 = __ceruDeps.vue["createElementBlock"];
+const _createBlock4 = __ceruDeps.vue["createBlock"];
 const _renderList3 = __ceruDeps.vue["renderList"];
 const _Fragment5 = __ceruDeps.vue["Fragment"];
-const _createElementBlock6 = __ceruDeps.vue["createElementBlock"];
 const _createTextVNode = __ceruDeps.vue["createTextVNode"];
 const _withModifiers4 = __ceruDeps.vue["withModifiers"];
 const _normalizeClass5 = __ceruDeps.vue["normalizeClass"];
@@ -21092,7 +22467,7 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
     };
   }
 });
-__ceru_component5.__scopeId = "data-v-66830274f17e";
+__ceru_component5.__scopeId = "data-v-bf1c2aa48217";
 var TrackRow_default = __ceru_component5;
 function toPlainJson(value) {
   if (value === null || typeof value !== "object") {
@@ -21126,72 +22501,73 @@ function toCompactTrackRef(rawRef, fallbackTitle, fallbackArtist) {
   return plain;
 }
 var _hoisted_16 = ["data-theme"];
-var _hoisted_25 = { class: "am-discover-topbar" };
-var _hoisted_34 = { class: "am-discover-greeting" };
-var _hoisted_44 = { class: "am-section-sub" };
-var _hoisted_54 = {
+var _hoisted_25 = {
   key: 0,
+  class: "am-expired-strip"
+};
+var _hoisted_34 = { class: "am-expired-copy" };
+var _hoisted_44 = { class: "am-discover-topbar" };
+var _hoisted_54 = { class: "am-discover-greeting" };
+var _hoisted_64 = { class: "am-section-sub" };
+var _hoisted_74 = {
+  key: 1,
   class: "am-skeleton-grid"
 };
-var _hoisted_64 = { class: "am-station-grid" };
-var _hoisted_74 = { class: "am-station-top" };
-var _hoisted_83 = { class: "am-station-eyebrow" };
-var _hoisted_93 = { class: "am-station-name" };
-var _hoisted_102 = { class: "am-station-caption" };
-var _hoisted_112 = {
+var _hoisted_83 = { class: "am-station-grid" };
+var _hoisted_93 = { class: "am-station-top" };
+var _hoisted_102 = { class: "am-station-eyebrow" };
+var _hoisted_112 = { class: "am-station-name" };
+var _hoisted_123 = { class: "am-station-caption" };
+var _hoisted_133 = {
   key: 0,
   class: "am-mosaic"
 };
-var _hoisted_123 = ["src"];
-var _hoisted_133 = {
+var _hoisted_143 = ["src"];
+var _hoisted_152 = {
   key: 1,
   class: "am-single-art"
 };
-var _hoisted_143 = ["src"];
-var _hoisted_152 = { class: "am-station-foot" };
-var _hoisted_162 = { class: "am-station-meta" };
-var _hoisted_17 = {
+var _hoisted_162 = ["src"];
+var _hoisted_17 = { class: "am-station-foot" };
+var _hoisted_18 = { class: "am-station-meta" };
+var _hoisted_19 = {
   type: "button",
   class: "am-station-play",
   "aria-label": "\u64AD\u653E\u4ECA\u65E5\u79C1\u4EAB"
 };
-var _hoisted_18 = { class: "am-station-top" };
-var _hoisted_19 = { class: "am-station-eyebrow" };
-var _hoisted_20 = {
+var _hoisted_20 = { class: "am-station-top" };
+var _hoisted_21 = { class: "am-station-eyebrow" };
+var _hoisted_222 = {
   key: 0,
   class: "am-eq"
 };
-var _hoisted_21 = { class: "am-station-caption" };
-var _hoisted_222 = ["disabled"];
-var _hoisted_232 = ["disabled"];
-var _hoisted_242 = ["disabled", "aria-label"];
-var _hoisted_252 = { class: "am-station-top" };
-var _hoisted_26 = { class: "am-station-eyebrow" };
-var _hoisted_27 = { class: "am-station-name" };
-var _hoisted_28 = {
+var _hoisted_232 = { class: "am-station-caption" };
+var _hoisted_242 = ["disabled"];
+var _hoisted_252 = ["disabled"];
+var _hoisted_26 = ["disabled", "aria-label"];
+var _hoisted_27 = { class: "am-station-top" };
+var _hoisted_28 = { class: "am-station-eyebrow" };
+var _hoisted_29 = { class: "am-station-name" };
+var _hoisted_30 = {
   key: 0,
   class: "am-single-art"
 };
-var _hoisted_29 = ["src"];
-var _hoisted_30 = ["disabled"];
-var _hoisted_31 = {
-  key: 2,
-  class: "am-section"
-};
-var _hoisted_322 = { class: "am-section-head" };
-var _hoisted_332 = { class: "am-section-title" };
-var _hoisted_342 = { class: "am-cover-grid" };
-var _hoisted_35 = {
+var _hoisted_31 = ["src"];
+var _hoisted_322 = ["disabled"];
+var _hoisted_332 = {
   key: 3,
   class: "am-section"
 };
-var _hoisted_36 = { class: "am-section-head" };
-var _hoisted_37 = { class: "am-shelf-left" };
-var _hoisted_38 = { class: "am-shelf-right" };
-var _hoisted_39 = {
-  key: 0,
-  style: { "position": "sticky", "bottom": "14px", "margin": "8px auto 0", "width": "fit-content", "max-width": "90%", "padding": "7px 14px", "border-radius": "999px", "background": "var(--am-surface-glass)", "backdrop-filter": "blur(20px) saturate(180%)", "border": "1px solid var(--am-border-strong)", "box-shadow": "var(--am-shadow-lg)", "color": "var(--am-fg)", "font-size": "12.5px", "font-weight": "500", "z-index": "40", "pointer-events": "none" }
+var _hoisted_342 = { class: "am-section-head" };
+var _hoisted_35 = { class: "am-section-title" };
+var _hoisted_36 = { class: "am-cover-grid" };
+var _hoisted_37 = {
+  key: 4,
+  class: "am-section"
 };
+var _hoisted_38 = { class: "am-section-head" };
+var _hoisted_39 = { class: "am-shelf-left" };
+var _hoisted_40 = { class: "am-shelf-right" };
 var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
   __name: "DiscoverRecommendView",
   setup(__props) {
@@ -21210,12 +22586,35 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
     const startRadioAction = useAction("radio.start");
     const stopRadioAction = useAction("radio.stop");
     const openHubAction = useAction("hub.open");
+    const toastAction = useAction(
+      "ui.toast"
+    );
+    const openReloginAction = useAction("auth.openRelogin");
     const activeTrackShelf = ref4("daily");
     const showAllTracks = ref4(false);
     const loadingInitial = ref4(false);
     const refreshingAll = ref4(false);
     const refreshingRadar = ref4(false);
     const radioBusy = ref4(false);
+    const reloginBusy = ref4(false);
+    function notify(level, rawMsg) {
+      const message = (rawMsg instanceof Error ? rawMsg.message : String(rawMsg || "")).trim();
+      if (!message) return;
+      if (/^未开启「.+?」权限/.test(message) || /登录已过期且自动续期失败/.test(message)) return;
+      void toastAction({ level, message }).catch(() => {
+      });
+    }
+    async function handleOpenRelogin() {
+      if (reloginBusy.value) return;
+      reloginBusy.value = true;
+      try {
+        await openReloginAction();
+      } catch (err) {
+        notify("error", err);
+      } finally {
+        reloginBusy.value = false;
+      }
+    }
     const trackShelfTabs = computed(() => {
       const tabs = [];
       if ((state.value?.dailyTracks?.length || 0) > 0) {
@@ -21275,6 +22674,8 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       refreshingAll.value = true;
       try {
         await refreshAllAction();
+      } catch (err) {
+        notify("error", err);
       } finally {
         refreshingAll.value = false;
       }
@@ -21285,6 +22686,8 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       try {
         await refreshRadarAction();
         activeTrackShelf.value = "radar";
+      } catch (err) {
+        notify("error", err);
       } finally {
         refreshingRadar.value = false;
       }
@@ -21295,7 +22698,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       void playAction({
         refs: list.map((t) => toCompactTrackRef(t.ref, t.title, t.artist)),
         ref: toCompactTrackRef(target.ref, target.title, target.artist)
-      });
+      }).catch((err) => notify("error", err));
     }
     async function toggleRadio(mode = "guess") {
       if (radioBusy.value) return;
@@ -21306,6 +22709,8 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
         } else {
           await startRadioAction({ mode });
         }
+      } catch (err) {
+        notify("error", err);
       } finally {
         radioBusy.value = false;
       }
@@ -21315,6 +22720,8 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       radioBusy.value = true;
       try {
         await stopRadioAction({ restore: true });
+      } catch (err) {
+        notify("error", err);
       } finally {
         radioBusy.value = false;
       }
@@ -21327,14 +22734,12 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
         author: pl.author,
         trackCount: pl.trackCount,
         description: pl.description
-      });
+      }).catch((err) => notify("error", err));
     }
     function importPlaylist(pl) {
-      void importPlaylistCardAction({ ref: toPlainJson(pl.ref) });
+      void importPlaylistCardAction({ ref: toPlainJson(pl.ref) }).catch((err) => notify("error", err));
     }
     const playingPlaylistId = ref4(null);
-    const miniToast = ref4("");
-    let miniToastTimer = null;
     const ctxMenu = ref4({
       open: false,
       x: 0,
@@ -21343,13 +22748,6 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       items: [],
       handlers: {}
     });
-    function showMiniToast(msg) {
-      miniToast.value = msg;
-      if (miniToastTimer) clearTimeout(miniToastTimer);
-      miniToastTimer = setTimeout(() => {
-        miniToast.value = "";
-      }, 2600);
-    }
     function closeCtxMenu() {
       ctxMenu.value.open = false;
     }
@@ -21361,12 +22759,12 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       try {
         if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(text);
-          showMiniToast(`\u5DF2\u590D\u5236${label}`);
+          notify("success", `\u5DF2\u590D\u5236${label}`);
           return;
         }
       } catch {
       }
-      showMiniToast(`${label}\uFF1A${text}`);
+      notify("info", `${label}\uFF1A${text}`);
     }
     function handlePrefetchPlaylist(pl) {
       void prefetchPlaylistAction({ ref: toPlainJson(pl.ref), id: pl.id }).catch(() => void 0);
@@ -21376,11 +22774,12 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       playingPlaylistId.value = pl.id;
       try {
         const res = await playPlaylistAction({ ref: toPlainJson(pl.ref), id: pl.id });
-        showMiniToast(
+        notify(
+          "success",
           res?.count ? `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.title}\u300D(${res.count} \u9996)` : `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.title}\u300D`
         );
       } catch (err) {
-        showMiniToast(err instanceof Error ? err.message : "\u64AD\u653E\u6B4C\u5355\u5931\u8D25");
+        notify("error", err);
       } finally {
         if (playingPlaylistId.value === pl.id) {
           playingPlaylistId.value = null;
@@ -21452,10 +22851,14 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
         ],
         handlers: {
           play: async () => {
-            await playAction({
-              refs: list.map((item) => toCompactTrackRef(item.ref, item.title, item.artist)),
-              ref: toCompactTrackRef(track.ref, track.title, track.artist)
-            });
+            try {
+              await playAction({
+                refs: list.map((item) => toCompactTrackRef(item.ref, item.title, item.artist)),
+                ref: toCompactTrackRef(track.ref, track.title, track.artist)
+              });
+            } catch (err) {
+              notify("error", err);
+            }
           },
           radio: async () => {
             try {
@@ -21465,21 +22868,20 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                 ...typeof track.songId === "number" && track.songId > 0 ? { seedSongId: track.songId } : {},
                 seedTitle: String(track.title || "")
               });
-              showMiniToast(`\u5DF2\u56F4\u7ED5\u300C${snap?.seedTitle || track.title}\u300D\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38`);
+              notify("success", `\u5DF2\u56F4\u7ED5\u300C${snap?.seedTitle || track.title}\u300D\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38`);
             } catch (err) {
-              showMiniToast(err instanceof Error ? err.message : "\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38\u5931\u8D25");
+              notify("error", err || "\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38\u5931\u8D25");
             }
           },
           like: async () => {
             try {
-              const res = await likeQqTrackAction({
+              await likeQqTrackAction({
                 songMid: track.id,
                 liked: true,
                 songId: track.songId
               });
-              showMiniToast(res?.message || `\u5DF2\u6536\u85CF\u300C${track.title}\u300D\u5230 QQ\u97F3\u4E50\u300C\u6211\u559C\u6B22\u300D`);
             } catch (err) {
-              showMiniToast(err instanceof Error ? err.message : "\u6536\u85CF\u5230 QQ\u97F3\u4E50\u5931\u8D25");
+              notify("error", err || "\u6536\u85CF\u5230 QQ\u97F3\u4E50\u5931\u8D25");
             }
           },
           artist: () => {
@@ -21505,7 +22907,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
           mid: artistMid,
           name: artistName
         }
-      });
+      }).catch((err) => notify("error", err));
     }
     function jumpToAlbum(albumMid, albumTitle, artworkUrl, artistName) {
       if (!albumMid) return;
@@ -21518,7 +22920,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
           artworkUrl,
           artistName
         }
-      });
+      }).catch((err) => notify("error", err));
     }
     const viewportRef = ref4(null);
     let savedScrollTop = 0;
@@ -21570,6 +22972,8 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
         if (!state.value?.dailyTracks?.length && state.value?.radarTracks?.length) {
           activeTrackShelf.value = "radar";
         }
+      } catch (err) {
+        notify("error", err);
       } finally {
         loadingInitial.value = false;
       }
@@ -21578,10 +22982,6 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
       if (viewportResizeObserver) {
         viewportResizeObserver.disconnect();
         viewportResizeObserver = null;
-      }
-      if (miniToastTimer) {
-        clearTimeout(miniToastTimer);
-        miniToastTimer = null;
       }
     });
     return (_ctx, _cache) => {
@@ -21599,10 +22999,48 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
             style: _normalizeStyle3(_unref5(isIsolatedFrame) ? { paddingInline: "4px" } : void 0)
           },
           [
-            _createCommentVNode6(" Subtle Editorial Subheader "),
-            _createElementVNode5("div", _hoisted_25, [
+            _createCommentVNode6(" Expired Session Prompt Bar "),
+            _unref5(state).authExpired && !_unref5(state).signedIn ? (_openBlock6(), _createElementBlock6("div", _hoisted_25, [
               _createElementVNode5("div", _hoisted_34, [
+                _createElementVNode5(
+                  "strong",
+                  null,
+                  " QQ\u97F3\u4E50\u8D26\u53F7" + _toDisplayString5(_unref5(state).authExpiredAccountName ? `\u300C${_unref5(state).authExpiredAccountName}\u300D` : "") + "\u767B\u5F55\u5DF2\u8FC7\u671F ",
+                  1
+                  /* TEXT */
+                ),
                 _cache[14] || (_cache[14] = _createElementVNode5(
+                  "span",
+                  null,
+                  "\u7EED\u671F\u4EE4\u724C\u5DF2\u5931\u6548\uFF0C\u91CD\u65B0\u767B\u5F55\u540E\u5373\u53EF\u6062\u590D\u4ECA\u65E5\u79C1\u4EAB 30 \u9996\u4E0E\u4F1A\u5458\u9AD8\u97F3\u8D28\u66F2\u5E93",
+                  -1
+                  /* CACHED */
+                ))
+              ]),
+              _createVNode3(UiButton_default, {
+                variant: "primary",
+                size: "sm",
+                pill: "",
+                loading: reloginBusy.value,
+                onClick: handleOpenRelogin
+              }, {
+                default: _withCtx2(() => [..._cache[15] || (_cache[15] = [
+                  _createElementVNode5(
+                    "span",
+                    null,
+                    "\u91CD\u65B0\u767B\u5F55 QQ\u97F3\u4E50",
+                    -1
+                    /* CACHED */
+                  )
+                ])]),
+                _: 1
+                /* STABLE */
+              }, 8, ["loading"])
+            ])) : _createCommentVNode6("v-if", true),
+            _createCommentVNode6(" Subtle Editorial Subheader "),
+            _createElementVNode5("div", _hoisted_44, [
+              _createElementVNode5("div", _hoisted_54, [
+                _cache[16] || (_cache[16] = _createElementVNode5(
                   "span",
                   { class: "am-greeting-title" },
                   "\u7CBE\u9009\u7535\u53F0\u4E0E\u79C1\u4EAB",
@@ -21611,8 +23049,8 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                 )),
                 _createElementVNode5(
                   "span",
-                  _hoisted_44,
-                  _toDisplayString5(_unref5(state).signedIn ? `\u4E3A ${_unref5(state).nickname || "\u4F60"} \u5B9E\u65F6\u5B9A\u5236` : "\u767B\u5F55\u53F3\u4E0A\u89D2 QQ\u97F3\u4E50\u8D26\u53F7\u53EF\u89E3\u9501\u4E13\u5C5E\u6BCF\u65E5 30 \u9996"),
+                  _hoisted_64,
+                  _toDisplayString5(_unref5(state).signedIn ? `\u4E3A ${_unref5(state).nickname || "\u4F60"} \u5B9E\u65F6\u5B9A\u5236` : _unref5(state).authExpired ? "\u5F53\u524D\u5904\u4E8E\u8BBF\u5BA2\u6A21\u5F0F\uFF0C\u70B9\u51FB\u4E0A\u65B9\u6309\u94AE\u53EF\u4E00\u952E\u6062\u590D\u767B\u5F55" : "\u767B\u5F55\u53F3\u4E0A\u89D2 QQ\u97F3\u4E50\u8D26\u53F7\u53EF\u89E3\u9501\u4E13\u5C5E\u6BCF\u65E5 30 \u9996"),
                   1
                   /* TEXT */
                 )
@@ -21629,7 +23067,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                     key: 0,
                     size: 13.5
                   })) : _createCommentVNode6("v-if", true),
-                  _cache[15] || (_cache[15] = _createElementVNode5(
+                  _cache[17] || (_cache[17] = _createElementVNode5(
                     "span",
                     null,
                     "\u5237\u65B0",
@@ -21642,7 +23080,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
               }, 8, ["loading"])
             ]),
             _createCommentVNode6(" Loading Skeleton "),
-            loadingInitial.value && !_unref5(state).loaded ? (_openBlock6(), _createElementBlock6("div", _hoisted_54, [
+            loadingInitial.value && !_unref5(state).loaded ? (_openBlock6(), _createElementBlock6("div", _hoisted_74, [
               (_openBlock6(), _createElementBlock6(
                 _Fragment5,
                 null,
@@ -21657,10 +23095,10 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
               ))
             ])) : (_openBlock6(), _createElementBlock6(
               _Fragment5,
-              { key: 1 },
+              { key: 2 },
               [
                 _createCommentVNode6(" Apple Music Editorial Station Hero Cards (3-Column) "),
-                _createElementVNode5("section", _hoisted_64, [
+                _createElementVNode5("section", _hoisted_83, [
                   _createCommentVNode6(" Card 1: Daily 30 "),
                   _createElementVNode5("article", {
                     class: "am-station-card daily",
@@ -21668,9 +23106,9 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                       _unref5(state).dailyTracks?.length ? _unref5(state).dailyTracks : currentShelfTracks.value
                     ))
                   }, [
-                    _createElementVNode5("div", _hoisted_74, [
+                    _createElementVNode5("div", _hoisted_93, [
                       _createElementVNode5("div", null, [
-                        _createElementVNode5("div", _hoisted_83, [
+                        _createElementVNode5("div", _hoisted_102, [
                           _createVNode3(_unref5(Sparkles), { size: 12 }),
                           _createElementVNode5(
                             "span",
@@ -21682,20 +23120,20 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                         ]),
                         _createElementVNode5(
                           "h3",
-                          _hoisted_93,
+                          _hoisted_112,
                           _toDisplayString5(_unref5(state).signedIn ? "\u4ECA\u65E5\u79C1\u4EAB 30 \u9996" : "\u70ED\u95E8\u7CBE\u9009\u66F2\u76EE"),
                           1
                           /* TEXT */
                         ),
                         _createElementVNode5(
                           "p",
-                          _hoisted_102,
+                          _hoisted_123,
                           _toDisplayString5(_unref5(state).signedIn ? "\u8D34\u5408\u4F60\u7684\u8FD1\u671F\u542C\u6B4C\u53E3\u5473\uFF0C\u4E00\u952E\u7545\u542C" : `\u7CBE\u9009 ${currentShelfTracks.value.length || 20} \u9996\u5F53\u4E0B\u6D41\u884C\u70ED\u6B4C`),
                           1
                           /* TEXT */
                         )
                       ]),
-                      dailyCollageCovers.value.length >= 4 ? (_openBlock6(), _createElementBlock6("div", _hoisted_112, [
+                      dailyCollageCovers.value.length >= 4 ? (_openBlock6(), _createElementBlock6("div", _hoisted_133, [
                         (_openBlock6(true), _createElementBlock6(
                           _Fragment5,
                           null,
@@ -21704,27 +23142,27 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                               key: idx,
                               src: url,
                               alt: ""
-                            }, null, 8, _hoisted_123);
+                            }, null, 8, _hoisted_143);
                           }),
                           128
                           /* KEYED_FRAGMENT */
                         ))
-                      ])) : dailyCollageCovers.value[0] ? (_openBlock6(), _createElementBlock6("div", _hoisted_133, [
+                      ])) : dailyCollageCovers.value[0] ? (_openBlock6(), _createElementBlock6("div", _hoisted_152, [
                         _createElementVNode5("img", {
                           src: dailyCollageCovers.value[0],
                           alt: ""
-                        }, null, 8, _hoisted_143)
+                        }, null, 8, _hoisted_162)
                       ])) : _createCommentVNode6("v-if", true)
                     ]),
-                    _createElementVNode5("div", _hoisted_152, [
+                    _createElementVNode5("div", _hoisted_17, [
                       _createElementVNode5(
                         "span",
-                        _hoisted_162,
+                        _hoisted_18,
                         _toDisplayString5(_unref5(state).dailyTracks?.length || currentShelfTracks.value.length || 0) + " \u9996\u5355\u66F2 ",
                         1
                         /* TEXT */
                       ),
-                      _createElementVNode5("button", _hoisted_17, [
+                      _createElementVNode5("button", _hoisted_19, [
                         _createVNode3(_unref5(Play), {
                           size: 16,
                           fill: "currentColor",
@@ -21741,10 +23179,10 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                       onClick: _cache[4] || (_cache[4] = ($event) => toggleRadio("guess"))
                     },
                     [
-                      _createElementVNode5("div", _hoisted_18, [
+                      _createElementVNode5("div", _hoisted_20, [
                         _createElementVNode5("div", null, [
-                          _createElementVNode5("div", _hoisted_19, [
-                            _unref5(state).radio?.active ? (_openBlock6(), _createElementBlock6("span", _hoisted_20, [..._cache[16] || (_cache[16] = [
+                          _createElementVNode5("div", _hoisted_21, [
+                            _unref5(state).radio?.active ? (_openBlock6(), _createElementBlock6("span", _hoisted_222, [..._cache[18] || (_cache[18] = [
                               _createElementVNode5(
                                 "span",
                                 null,
@@ -21785,14 +23223,14 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                               /* TEXT */
                             )
                           ]),
-                          _cache[17] || (_cache[17] = _createElementVNode5(
+                          _cache[19] || (_cache[19] = _createElementVNode5(
                             "h3",
                             { class: "am-station-name" },
                             "\u79C1\u4EBA\u6F2B\u6E38\u7535\u53F0",
                             -1
                             /* CACHED */
                           )),
-                          _createElementVNode5("p", _hoisted_21, [
+                          _createElementVNode5("p", _hoisted_232, [
                             _unref5(state).radio?.active ? (_openBlock6(), _createElementBlock6(
                               _Fragment5,
                               { key: 0 },
@@ -21828,7 +23266,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                           class: "am-station-chip",
                           disabled: radioBusy.value,
                           onClick: _cache[1] || (_cache[1] = ($event) => toggleRadio("current"))
-                        }, " \u6309\u5F53\u524D\u6B4C\u66F2\u76F8\u4F3C\u6F2B\u6E38 ", 8, _hoisted_222)) : (_openBlock6(), _createElementBlock6("button", {
+                        }, " \u6309\u5F53\u524D\u6B4C\u66F2\u76F8\u4F3C\u6F2B\u6E38 ", 8, _hoisted_242)) : (_openBlock6(), _createElementBlock6("button", {
                           key: 1,
                           type: "button",
                           class: "am-station-chip",
@@ -21836,14 +23274,14 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                           onClick: stopAndRestoreRadio
                         }, [
                           _createVNode3(_unref5(RotateCcw), { size: 12 }),
-                          _cache[18] || (_cache[18] = _createElementVNode5(
+                          _cache[20] || (_cache[20] = _createElementVNode5(
                             "span",
                             null,
                             "\u9000\u51FA\u5E76\u8FD8\u539F\u961F\u5217",
                             -1
                             /* CACHED */
                           ))
-                        ], 8, _hoisted_232)),
+                        ], 8, _hoisted_252)),
                         _createElementVNode5("button", {
                           type: "button",
                           class: "am-station-play",
@@ -21860,7 +23298,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                             fill: "currentColor",
                             style: { "margin-left": "1.5px" }
                           }))
-                        ], 8, _hoisted_242)
+                        ], 8, _hoisted_26)
                       ])
                     ],
                     2
@@ -21871,11 +23309,11 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                     class: "am-station-card radar",
                     onClick: _cache[7] || (_cache[7] = ($event) => playTrackList(_unref5(state).radarTracks?.length ? _unref5(state).radarTracks : currentShelfTracks.value))
                   }, [
-                    _createElementVNode5("div", _hoisted_252, [
+                    _createElementVNode5("div", _hoisted_27, [
                       _createElementVNode5("div", null, [
-                        _createElementVNode5("div", _hoisted_26, [
+                        _createElementVNode5("div", _hoisted_28, [
                           _createVNode3(_unref5(Compass), { size: 12 }),
-                          _cache[19] || (_cache[19] = _createElementVNode5(
+                          _cache[21] || (_cache[21] = _createElementVNode5(
                             "span",
                             null,
                             "DISCOVERY RADAR",
@@ -21885,12 +23323,12 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                         ]),
                         _createElementVNode5(
                           "h3",
-                          _hoisted_27,
+                          _hoisted_29,
                           _toDisplayString5(_unref5(state).radarTitle || "\u542C\u6B4C\u96F7\u8FBE"),
                           1
                           /* TEXT */
                         ),
-                        _cache[20] || (_cache[20] = _createElementVNode5(
+                        _cache[22] || (_cache[22] = _createElementVNode5(
                           "p",
                           { class: "am-station-caption" },
                           "\u4ECE\u719F\u6089\u65CB\u5F8B\u51FA\u53D1\uFF0C\u6316\u6398\u6F5C\u5728\u5B9D\u85CF\u5355\u66F2",
@@ -21898,11 +23336,11 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                           /* CACHED */
                         ))
                       ]),
-                      radarHeroCover.value ? (_openBlock6(), _createElementBlock6("div", _hoisted_28, [
+                      radarHeroCover.value ? (_openBlock6(), _createElementBlock6("div", _hoisted_30, [
                         _createElementVNode5("img", {
                           src: radarHeroCover.value,
                           alt: ""
-                        }, null, 8, _hoisted_29)
+                        }, null, 8, _hoisted_31)
                       ])) : _createCommentVNode6("v-if", true)
                     ]),
                     _createElementVNode5("div", {
@@ -21920,14 +23358,14 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                           size: 12,
                           class: _normalizeClass5({ "am-spin": refreshingRadar.value })
                         }, null, 8, ["class"]),
-                        _cache[21] || (_cache[21] = _createElementVNode5(
+                        _cache[23] || (_cache[23] = _createElementVNode5(
                           "span",
                           null,
                           "\u6362\u4E00\u6279\u96F7\u8FBE",
                           -1
                           /* CACHED */
                         ))
-                      ], 8, _hoisted_30),
+                      ], 8, _hoisted_322),
                       _createElementVNode5("button", {
                         type: "button",
                         class: "am-station-play",
@@ -21948,17 +23386,17 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
               /* STABLE_FRAGMENT, DEV_ROOT_FRAGMENT */
             )),
             _createCommentVNode6(" Shelf 2: Recommended Playlists (Apple Music Square Cover Grid) "),
-            _unref5(state).playlists?.length ? (_openBlock6(), _createElementBlock6("section", _hoisted_31, [
-              _createElementVNode5("div", _hoisted_322, [
+            _unref5(state).playlists?.length ? (_openBlock6(), _createElementBlock6("section", _hoisted_332, [
+              _createElementVNode5("div", _hoisted_342, [
                 _createElementVNode5(
                   "h2",
-                  _hoisted_332,
+                  _hoisted_35,
                   _toDisplayString5(_unref5(state).signedIn ? "\u4E3A\u4F60\u63A8\u8350\u6B4C\u5355" : "\u7CBE\u9009\u6B4C\u5355"),
                   1
                   /* TEXT */
                 )
               ]),
-              _createElementVNode5("div", _hoisted_342, [
+              _createElementVNode5("div", _hoisted_36, [
                 (_openBlock6(true), _createElementBlock6(
                   _Fragment5,
                   null,
@@ -21986,10 +23424,10 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
               ])
             ])) : _createCommentVNode6("v-if", true),
             _createCommentVNode6(" Shelf 3: 2-Column Apple Music Quick-Pick Track Grid "),
-            currentShelfTracks.value.length ? (_openBlock6(), _createElementBlock6("section", _hoisted_35, [
-              _createElementVNode5("div", _hoisted_36, [
-                _createElementVNode5("div", _hoisted_37, [
-                  _cache[22] || (_cache[22] = _createElementVNode5(
+            currentShelfTracks.value.length ? (_openBlock6(), _createElementBlock6("section", _hoisted_37, [
+              _createElementVNode5("div", _hoisted_38, [
+                _createElementVNode5("div", _hoisted_39, [
+                  _cache[24] || (_cache[24] = _createElementVNode5(
                     "h2",
                     { class: "am-section-title" },
                     "\u7CBE\u9009\u5355\u66F2",
@@ -22007,7 +23445,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                     size: "sm"
                   }, null, 8, ["modelValue", "options"])) : _createCommentVNode6("v-if", true)
                 ]),
-                _createElementVNode5("div", _hoisted_38, [
+                _createElementVNode5("div", _hoisted_40, [
                   currentShelfTracks.value.length > 12 ? (_openBlock6(), _createBlock4(UiButton_default, {
                     key: 0,
                     variant: "ghost",
@@ -22044,7 +23482,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
                         size: 12.5,
                         fill: "currentColor"
                       }),
-                      _cache[23] || (_cache[23] = _createElementVNode5(
+                      _cache[25] || (_cache[25] = _createElementVNode5(
                         "span",
                         null,
                         "\u64AD\u653E\u5168\u90E8",
@@ -22093,19 +23531,6 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
           4
           /* STYLE */
         ),
-        _createVNode3(_Transition2, { name: "am-fade-slide" }, {
-          default: _withCtx2(() => [
-            miniToast.value ? (_openBlock6(), _createElementBlock6(
-              "div",
-              _hoisted_39,
-              _toDisplayString5(miniToast.value),
-              1
-              /* TEXT */
-            )) : _createCommentVNode6("v-if", true)
-          ]),
-          _: 1
-          /* STABLE */
-        }),
         _createVNode3(UiContextMenu_default, {
           open: ctxMenu.value.open,
           x: ctxMenu.value.x,
@@ -22119,9 +23544,9 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
     };
   }
 });
-__ceru_component6.__scopeId = "data-v-8613847335c7";
+__ceru_component6.__scopeId = "data-v-34789f649737";
 var DiscoverRecommendView_default = __ceru_component6;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-discover-topbar[data-v-8613847335c7] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n}\n.am-discover-greeting[data-v-8613847335c7] {\n  display: flex;\n  align-items: baseline;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-greeting-title[data-v-8613847335c7] {\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n}\n.am-skeleton-grid[data-v-8613847335c7],\n.am-station-grid[data-v-8613847335c7] {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n@media (max-width: 960px) {\n  .am-skeleton-grid[data-v-8613847335c7],\n  .am-station-grid[data-v-8613847335c7] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-skeleton-station[data-v-8613847335c7] {\n  height: 168px;\n  border-radius: 16px;\n  background: var(--am-muted-surface);\n  animation: pulse-8613847335c7 1.5s ease-in-out infinite;\n}\n@keyframes pulse-8613847335c7 {\n  0%, 100% {\n    opacity: 0.55;\n  }\n  50% {\n    opacity: 0.9;\n  }\n}\n.am-station-card[data-v-8613847335c7] {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  min-height: 170px;\n  padding: 18px 18px 15px;\n  border-radius: 16px;\n  color: #ffffff;\n  overflow: hidden;\n  cursor: pointer;\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 240ms var(--am-spring), box-shadow 240ms var(--am-spring);\n}\n.am-station-card[data-v-8613847335c7]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 16px;\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);\n  pointer-events: none;\n}\n.am-station-card[data-v-8613847335c7]:hover {\n  transform: translateY(-2.5px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-station-card[data-v-8613847335c7]:active {\n  transform: scale(0.988);\n}\n.am-station-card.daily[data-v-8613847335c7] {\n  background:\n    linear-gradient(\n      135deg,\n      #0f766e 0%,\n      #115e59 48%,\n      #134e4a 100%);\n}\n.am-station-card.radio[data-v-8613847335c7] {\n  background:\n    linear-gradient(\n      135deg,\n      #be123c 0%,\n      #9f1239 52%,\n      #4c0519 100%);\n}\n.am-station-card.radio.live[data-v-8613847335c7] {\n  background:\n    linear-gradient(\n      135deg,\n      #e11d48 0%,\n      #be123c 55%,\n      #881337 100%);\n}\n.am-station-card.radar[data-v-8613847335c7] {\n  background:\n    linear-gradient(\n      135deg,\n      #1d4ed8 0%,\n      #1e40af 52%,\n      #172554 100%);\n}\n.am-station-top[data-v-8613847335c7] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 14px;\n}\n.am-station-eyebrow[data-v-8613847335c7] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 10.5px;\n  font-weight: 700;\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n  color: rgba(255, 255, 255, 0.76);\n}\n.am-station-name[data-v-8613847335c7] {\n  margin: 6px 0 4px;\n  font-size: 19px;\n  font-weight: 730;\n  letter-spacing: -0.022em;\n  line-height: 1.25;\n}\n.am-station-caption[data-v-8613847335c7] {\n  margin: 0;\n  font-size: 12.2px;\n  line-height: 1.45;\n  color: rgba(255, 255, 255, 0.8);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n.am-mosaic[data-v-8613847335c7] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  grid-template-rows: 1fr 1fr;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-mosaic img[data-v-8613847335c7],\n.am-single-art img[data-v-8613847335c7] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-single-art[data-v-8613847335c7] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-station-foot[data-v-8613847335c7] {\n  margin-top: 14px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n}\n.am-station-meta[data-v-8613847335c7] {\n  font-size: 11.5px;\n  font-weight: 560;\n  color: rgba(255, 255, 255, 0.78);\n}\n.am-station-chip[data-v-8613847335c7] {\n  height: 28px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.2);\n  background: rgba(255, 255, 255, 0.14);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: #ffffff;\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 580;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition: background-color 160ms ease, transform 130ms var(--am-spring);\n}\n.am-station-chip[data-v-8613847335c7]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.am-station-chip[data-v-8613847335c7]:active:not(:disabled) {\n  transform: scale(0.96);\n}\n.am-station-play[data-v-8613847335c7] {\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n  cursor: pointer;\n  transition: transform 180ms var(--am-spring), background-color 160ms ease;\n}\n.am-station-card:hover .am-station-play[data-v-8613847335c7] {\n  background: rgba(255, 255, 255, 0.34);\n  transform: scale(1.06);\n}\n.am-shelf-left[data-v-8613847335c7],\n.am-shelf-right[data-v-8613847335c7] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.am-art-card[data-v-accac22828ab] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-accac22828ab] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-accac22828ab]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-accac22828ab] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-accac22828ab] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-accac22828ab] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-accac22828ab] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-top-actions[data-v-accac22828ab] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-accac22828ab] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-accac22828ab]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-accac22828ab]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-accac22828ab] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-play[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-accac22828ab]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-accac22828ab] {\n  animation: amSpin-accac22828ab 0.8s linear infinite;\n}\n@keyframes amSpin-accac22828ab {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-accac22828ab] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-accac22828ab] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-accac22828ab] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.am-track-row[data-v-66830274f17e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-66830274f17e]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-66830274f17e]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-66830274f17e]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-66830274f17e] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-66830274f17e] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-66830274f17e] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-66830274f17e] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-66830274f17e] {\n  opacity: 1;\n}\n.am-track-num[data-v-66830274f17e] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-66830274f17e] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-66830274f17e] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-66830274f17e] {\n  display: block;\n}\n.am-track-body[data-v-66830274f17e] {\n  flex: 1;\n  min-width: 0;\n}\n.am-track-title-line[data-v-66830274f17e] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-66830274f17e] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-66830274f17e] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-66830274f17e] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-66830274f17e]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-66830274f17e] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-66830274f17e],\n.am-track-row:focus-within .am-track-more[data-v-66830274f17e] {\n  opacity: 1;\n}\n.am-track-more[data-v-66830274f17e]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-66830274f17e] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(DiscoverRecommendView_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-expired-strip[data-v-34789f649737] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  flex-wrap: wrap;\n  margin-bottom: 14px;\n  padding: 12px 16px;\n  border-radius: 14px;\n  border: 1px solid color-mix(in srgb, var(--am-gold) 36%, var(--am-border));\n  background: var(--am-gold-soft);\n}\n.am-expired-copy[data-v-34789f649737] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n.am-expired-copy strong[data-v-34789f649737] {\n  font-size: 13.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n}\n.am-expired-copy span[data-v-34789f649737] {\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n}\n.am-discover-topbar[data-v-34789f649737] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n}\n.am-discover-greeting[data-v-34789f649737] {\n  display: flex;\n  align-items: baseline;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-greeting-title[data-v-34789f649737] {\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n}\n.am-skeleton-grid[data-v-34789f649737],\n.am-station-grid[data-v-34789f649737] {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n@media (max-width: 960px) {\n  .am-skeleton-grid[data-v-34789f649737],\n  .am-station-grid[data-v-34789f649737] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-skeleton-station[data-v-34789f649737] {\n  height: 168px;\n  border-radius: 16px;\n  background: var(--am-muted-surface);\n  animation: pulse-34789f649737 1.5s ease-in-out infinite;\n}\n@keyframes pulse-34789f649737 {\n  0%, 100% {\n    opacity: 0.55;\n  }\n  50% {\n    opacity: 0.9;\n  }\n}\n.am-station-card[data-v-34789f649737] {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  min-height: 170px;\n  padding: 18px 18px 15px;\n  border-radius: 16px;\n  color: #ffffff;\n  overflow: hidden;\n  cursor: pointer;\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 240ms var(--am-spring), box-shadow 240ms var(--am-spring);\n}\n.am-station-card[data-v-34789f649737]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 16px;\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);\n  pointer-events: none;\n}\n.am-station-card[data-v-34789f649737]:hover {\n  transform: translateY(-2.5px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-station-card[data-v-34789f649737]:active {\n  transform: scale(0.988);\n}\n.am-station-card.daily[data-v-34789f649737] {\n  background:\n    linear-gradient(\n      135deg,\n      #0f766e 0%,\n      #115e59 48%,\n      #134e4a 100%);\n}\n.am-station-card.radio[data-v-34789f649737] {\n  background:\n    linear-gradient(\n      135deg,\n      #be123c 0%,\n      #9f1239 52%,\n      #4c0519 100%);\n}\n.am-station-card.radio.live[data-v-34789f649737] {\n  background:\n    linear-gradient(\n      135deg,\n      #e11d48 0%,\n      #be123c 55%,\n      #881337 100%);\n}\n.am-station-card.radar[data-v-34789f649737] {\n  background:\n    linear-gradient(\n      135deg,\n      #1d4ed8 0%,\n      #1e40af 52%,\n      #172554 100%);\n}\n.am-station-top[data-v-34789f649737] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 14px;\n}\n.am-station-eyebrow[data-v-34789f649737] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 10.5px;\n  font-weight: 700;\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n  color: rgba(255, 255, 255, 0.76);\n}\n.am-station-name[data-v-34789f649737] {\n  margin: 6px 0 4px;\n  font-size: 19px;\n  font-weight: 730;\n  letter-spacing: -0.022em;\n  line-height: 1.25;\n}\n.am-station-caption[data-v-34789f649737] {\n  margin: 0;\n  font-size: 12.2px;\n  line-height: 1.45;\n  color: rgba(255, 255, 255, 0.8);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n.am-mosaic[data-v-34789f649737] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  grid-template-rows: 1fr 1fr;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-mosaic img[data-v-34789f649737],\n.am-single-art img[data-v-34789f649737] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-single-art[data-v-34789f649737] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-station-foot[data-v-34789f649737] {\n  margin-top: 14px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n}\n.am-station-meta[data-v-34789f649737] {\n  font-size: 11.5px;\n  font-weight: 560;\n  color: rgba(255, 255, 255, 0.78);\n}\n.am-station-chip[data-v-34789f649737] {\n  height: 28px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.2);\n  background: rgba(255, 255, 255, 0.14);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: #ffffff;\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 580;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition: background-color 160ms ease, transform 130ms var(--am-spring);\n}\n.am-station-chip[data-v-34789f649737]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.am-station-chip[data-v-34789f649737]:active:not(:disabled) {\n  transform: scale(0.96);\n}\n.am-station-play[data-v-34789f649737] {\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n  cursor: pointer;\n  transition: transform 180ms var(--am-spring), background-color 160ms ease;\n}\n.am-station-card:hover .am-station-play[data-v-34789f649737] {\n  background: rgba(255, 255, 255, 0.34);\n  transform: scale(1.06);\n}\n.am-shelf-left[data-v-34789f649737],\n.am-shelf-right[data-v-34789f649737] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.am-art-card[data-v-accac22828ab] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-accac22828ab] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-accac22828ab]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-accac22828ab] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-accac22828ab] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-accac22828ab] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-accac22828ab] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-top-actions[data-v-accac22828ab] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-accac22828ab] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-accac22828ab]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-accac22828ab]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-accac22828ab] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-play[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-accac22828ab]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-accac22828ab] {\n  animation: amSpin-accac22828ab 0.8s linear infinite;\n}\n@keyframes amSpin-accac22828ab {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-accac22828ab] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-accac22828ab] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-accac22828ab] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n.am-track-row[data-v-bf1c2aa48217] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  max-width: 100%;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-bf1c2aa48217]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-bf1c2aa48217]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-bf1c2aa48217]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-bf1c2aa48217] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-bf1c2aa48217] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-bf1c2aa48217] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-bf1c2aa48217] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-bf1c2aa48217] {\n  opacity: 1;\n}\n.am-track-num[data-v-bf1c2aa48217] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-bf1c2aa48217] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-bf1c2aa48217] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-bf1c2aa48217] {\n  display: block;\n}\n.am-track-body[data-v-bf1c2aa48217] {\n  flex: 1;\n  min-width: 0;\n  contain: inline-size;\n}\n.am-track-title-line[data-v-bf1c2aa48217] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-bf1c2aa48217] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-bf1c2aa48217] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-bf1c2aa48217] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-bf1c2aa48217]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-bf1c2aa48217] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-bf1c2aa48217],\n.am-track-row:focus-within .am-track-more[data-v-bf1c2aa48217] {\n  opacity: 1;\n}\n.am-track-more[data-v-bf1c2aa48217]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-bf1c2aa48217] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(DiscoverRecommendView_default,bridge);};};
 
 // Visible plugin surface: hub
 const ViewHubSurface = /* @ceru-self-contained */ function ViewHubSurface(__ceruDeps){
@@ -22133,16 +23558,16 @@ const _createElementBlock9 = __ceruDeps.vue["createElementBlock"];
 const _createVNode4 = __ceruDeps.vue["createVNode"];
 const _toDisplayString6 = __ceruDeps.vue["toDisplayString"];
 const _createElementVNode8 = __ceruDeps.vue["createElementVNode"];
-const _createBlock5 = __ceruDeps.vue["createBlock"];
 const _withCtx3 = __ceruDeps.vue["withCtx"];
-const _normalizeClass7 = __ceruDeps.vue["normalizeClass"];
-const _Transition3 = __ceruDeps.vue["Transition"];
+const _createBlock5 = __ceruDeps.vue["createBlock"];
 const _normalizeStyle5 = __ceruDeps.vue["normalizeStyle"];
+const _normalizeClass7 = __ceruDeps.vue["normalizeClass"];
 const _vModelText = __ceruDeps.vue["vModelText"];
 const _withDirectives = __ceruDeps.vue["withDirectives"];
 const _createTextVNode = __ceruDeps.vue["createTextVNode"];
 const _Fragment6 = __ceruDeps.vue["Fragment"];
 const _renderList4 = __ceruDeps.vue["renderList"];
+const _Transition3 = __ceruDeps.vue["Transition"];
 const _withModifiers5 = __ceruDeps.vue["withModifiers"];
 const computed = __ceruDeps.vue["computed"];
 const markRaw = __ceruDeps.vue["markRaw"];
@@ -23349,7 +24774,7 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
     };
   }
 });
-__ceru_component7.__scopeId = "data-v-66830274f17e";
+__ceru_component7.__scopeId = "data-v-bf1c2aa48217";
 var TrackRow_default = __ceru_component7;
 var _hoisted_18 = {
   key: 0,
@@ -23473,225 +24898,228 @@ var _hoisted_112 = {
   key: 1,
   class: "am-badge accent"
 };
-var _hoisted_123 = { class: "am-profile-sub" };
-var _hoisted_133 = { class: "am-hub-nav-right" };
-var _hoisted_143 = { class: "am-page-inner" };
-var _hoisted_152 = {
+var _hoisted_123 = {
+  key: 2,
+  class: "am-badge gold"
+};
+var _hoisted_133 = { class: "am-profile-sub" };
+var _hoisted_143 = { class: "am-hub-nav-right" };
+var _hoisted_152 = { class: "am-page-inner" };
+var _hoisted_162 = {
   key: "library",
   class: "am-tab-body"
 };
-var _hoisted_162 = { class: "am-breadcrumb-bar" };
-var _hoisted_172 = { class: "am-editorial-hero" };
-var _hoisted_182 = ["src"];
-var _hoisted_192 = {
+var _hoisted_172 = { class: "am-breadcrumb-bar" };
+var _hoisted_182 = { class: "am-editorial-hero" };
+var _hoisted_192 = ["src"];
+var _hoisted_20 = {
   key: 2,
   class: "am-editorial-art album fallback favorite-hero"
 };
-var _hoisted_20 = {
+var _hoisted_21 = {
   key: 3,
   class: "am-editorial-art album fallback"
 };
-var _hoisted_21 = { class: "am-editorial-copy" };
-var _hoisted_222 = { class: "am-editorial-eyebrow" };
-var _hoisted_232 = { class: "am-editorial-title" };
-var _hoisted_242 = { class: "am-editorial-meta" };
-var _hoisted_252 = { class: "am-editorial-actions" };
-var _hoisted_262 = {
+var _hoisted_222 = { class: "am-editorial-copy" };
+var _hoisted_232 = { class: "am-editorial-eyebrow" };
+var _hoisted_242 = { class: "am-editorial-title" };
+var _hoisted_252 = { class: "am-editorial-meta" };
+var _hoisted_262 = { class: "am-editorial-actions" };
+var _hoisted_272 = {
   key: 0,
   class: "am-playlist-toolbar-row"
 };
-var _hoisted_272 = { class: "am-playlist-filter-box" };
-var _hoisted_28 = { class: "am-section-sub" };
-var _hoisted_29 = {
+var _hoisted_28 = { class: "am-playlist-filter-box" };
+var _hoisted_29 = { class: "am-section-sub" };
+var _hoisted_30 = {
   key: 2,
   class: "am-empty-box"
 };
-var _hoisted_30 = {
+var _hoisted_31 = {
   key: 3,
   class: "am-track-list"
 };
-var _hoisted_31 = {
+var _hoisted_322 = {
   key: 4,
   class: "am-empty-inline",
   style: { "margin-top": "14px" }
 };
-var _hoisted_322 = {
-  key: 5,
-  class: "am-playlist-load-more"
+var _hoisted_332 = {
+  key: 0,
+  class: "am-load-more-status"
 };
-var _hoisted_332 = { key: "library:root" };
-var _hoisted_342 = { class: "am-library-toolbar" };
-var _hoisted_352 = { class: "am-filter-pills" };
-var _hoisted_362 = {
+var _hoisted_342 = { key: "library:root" };
+var _hoisted_352 = { class: "am-library-toolbar" };
+var _hoisted_362 = { class: "am-filter-pills" };
+var _hoisted_37 = {
   key: 0,
   class: "am-sync-chip"
 };
-var _hoisted_37 = { class: "am-library-actions" };
-var _hoisted_38 = {
+var _hoisted_38 = { class: "am-library-actions" };
+var _hoisted_39 = {
   key: 0,
   class: "am-cover-grid"
 };
-var _hoisted_39 = {
+var _hoisted_40 = {
   key: 1,
   class: "am-empty-box"
 };
-var _hoisted_40 = { style: { "display": "flex", "gap": "10px", "margin-top": "6px" } };
-var _hoisted_41 = {
+var _hoisted_41 = { style: { "display": "flex", "gap": "10px", "margin-top": "6px" } };
+var _hoisted_422 = {
   key: 2,
   class: "am-empty-box"
 };
-var _hoisted_422 = { style: { "display": "flex", "gap": "10px", "margin-top": "6px" } };
-var _hoisted_432 = {
+var _hoisted_432 = { style: { "display": "flex", "gap": "10px", "margin-top": "6px", "flex-wrap": "wrap", "justify-content": "center" } };
+var _hoisted_442 = {
   key: "explore",
   class: "am-tab-body"
 };
-var _hoisted_442 = { class: "am-breadcrumb-bar" };
-var _hoisted_452 = { class: "am-editorial-hero" };
-var _hoisted_46 = ["src"];
-var _hoisted_47 = {
+var _hoisted_452 = { class: "am-breadcrumb-bar" };
+var _hoisted_46 = { class: "am-editorial-hero" };
+var _hoisted_47 = ["src"];
+var _hoisted_48 = {
   key: 2,
   class: "am-editorial-art album fallback"
 };
-var _hoisted_48 = { class: "am-editorial-copy" };
-var _hoisted_49 = { class: "am-editorial-title" };
-var _hoisted_50 = { class: "am-editorial-meta" };
-var _hoisted_51 = { key: 1 };
-var _hoisted_522 = { key: 2 };
-var _hoisted_532 = { class: "am-editorial-actions" };
-var _hoisted_542 = {
+var _hoisted_49 = { class: "am-editorial-copy" };
+var _hoisted_50 = { class: "am-editorial-title" };
+var _hoisted_51 = { class: "am-editorial-meta" };
+var _hoisted_522 = { key: 1 };
+var _hoisted_532 = { key: 2 };
+var _hoisted_542 = { class: "am-editorial-actions" };
+var _hoisted_552 = {
   key: 1,
   class: "am-empty-box"
 };
-var _hoisted_552 = {
+var _hoisted_56 = {
   key: 2,
   class: "am-album-tracklist"
 };
-var _hoisted_56 = { class: "am-breadcrumb-bar" };
-var _hoisted_57 = { class: "am-editorial-hero" };
-var _hoisted_58 = ["src"];
-var _hoisted_59 = {
+var _hoisted_57 = { class: "am-breadcrumb-bar" };
+var _hoisted_58 = { class: "am-editorial-hero" };
+var _hoisted_59 = ["src"];
+var _hoisted_60 = {
   key: 2,
   class: "am-editorial-art artist fallback"
 };
-var _hoisted_60 = { class: "am-editorial-copy" };
-var _hoisted_61 = { class: "am-editorial-title" };
-var _hoisted_622 = { class: "am-editorial-meta" };
-var _hoisted_632 = { key: 0 };
+var _hoisted_61 = { class: "am-editorial-copy" };
+var _hoisted_622 = { class: "am-editorial-title" };
+var _hoisted_632 = { class: "am-editorial-meta" };
 var _hoisted_642 = { key: 0 };
-var _hoisted_65 = { class: "am-editorial-actions" };
-var _hoisted_66 = {
+var _hoisted_65 = { key: 0 };
+var _hoisted_66 = { class: "am-editorial-actions" };
+var _hoisted_67 = {
   key: 1,
   class: "am-empty-box"
 };
-var _hoisted_67 = {
+var _hoisted_68 = {
   key: 0,
   class: "am-section"
 };
-var _hoisted_68 = { class: "am-tracks-two-col" };
-var _hoisted_69 = {
+var _hoisted_69 = { class: "am-tracks-two-col" };
+var _hoisted_70 = {
   key: 1,
   class: "am-section"
 };
-var _hoisted_70 = { class: "am-cover-grid" };
-var _hoisted_71 = { class: "am-spotlight-header" };
-var _hoisted_722 = ["disabled"];
-var _hoisted_732 = {
+var _hoisted_71 = { class: "am-cover-grid" };
+var _hoisted_722 = { class: "am-spotlight-header" };
+var _hoisted_732 = ["disabled"];
+var _hoisted_742 = {
   key: 0,
   class: "am-search-results"
 };
-var _hoisted_742 = { class: "am-search-summary-bar" };
-var _hoisted_75 = { class: "am-section-sub" };
-var _hoisted_76 = {
+var _hoisted_75 = { class: "am-search-summary-bar" };
+var _hoisted_76 = { class: "am-section-sub" };
+var _hoisted_77 = {
   key: 0,
   class: "am-section",
   style: { "margin-top": "14px" }
 };
-var _hoisted_77 = { class: "am-artist-grid" };
-var _hoisted_78 = ["onClick"];
-var _hoisted_79 = ["src", "alt"];
-var _hoisted_80 = { class: "am-artist-cname" };
-var _hoisted_81 = {
+var _hoisted_78 = { class: "am-artist-grid" };
+var _hoisted_79 = ["onClick"];
+var _hoisted_80 = ["src", "alt"];
+var _hoisted_81 = { class: "am-artist-cname" };
+var _hoisted_822 = {
   key: 0,
   class: "am-artist-csub"
 };
-var _hoisted_822 = {
+var _hoisted_832 = {
   key: 1,
   class: "am-section"
 };
-var _hoisted_832 = { class: "am-cover-grid" };
-var _hoisted_84 = {
+var _hoisted_84 = { class: "am-cover-grid" };
+var _hoisted_85 = {
   key: 2,
   class: "am-empty-box"
 };
-var _hoisted_85 = {
+var _hoisted_86 = {
   key: 0,
   class: "am-nowplaying-card"
 };
-var _hoisted_86 = { class: "am-nowplaying-left" };
-var _hoisted_87 = ["src"];
-var _hoisted_88 = {
+var _hoisted_87 = { class: "am-nowplaying-left" };
+var _hoisted_88 = ["src"];
+var _hoisted_89 = {
   key: 1,
   class: "am-nowplaying-art fallback"
 };
-var _hoisted_89 = { class: "am-nowplaying-meta" };
-var _hoisted_90 = { class: "am-nowplaying-title" };
-var _hoisted_91 = { class: "am-nowplaying-sub" };
-var _hoisted_922 = { class: "am-nowplaying-actions" };
-var _hoisted_932 = { class: "am-artist-grid" };
-var _hoisted_94 = ["onClick"];
-var _hoisted_95 = ["src", "alt"];
-var _hoisted_96 = { class: "am-artist-cname" };
-var _hoisted_97 = { class: "am-artist-csub" };
-var _hoisted_98 = {
+var _hoisted_90 = { class: "am-nowplaying-meta" };
+var _hoisted_91 = { class: "am-nowplaying-title" };
+var _hoisted_922 = { class: "am-nowplaying-sub" };
+var _hoisted_932 = { class: "am-nowplaying-actions" };
+var _hoisted_94 = { class: "am-artist-grid" };
+var _hoisted_95 = ["onClick"];
+var _hoisted_96 = ["src", "alt"];
+var _hoisted_97 = { class: "am-artist-cname" };
+var _hoisted_98 = { class: "am-artist-csub" };
+var _hoisted_99 = {
   key: "report",
   class: "am-tab-body"
 };
-var _hoisted_99 = { class: "am-breadcrumb-bar" };
-var _hoisted_100 = { class: "am-editorial-hero" };
-var _hoisted_101 = ["src"];
-var _hoisted_1022 = {
+var _hoisted_100 = { class: "am-breadcrumb-bar" };
+var _hoisted_101 = { class: "am-editorial-hero" };
+var _hoisted_1022 = ["src"];
+var _hoisted_103 = {
   key: 2,
   class: "am-editorial-art album fallback"
 };
-var _hoisted_103 = { class: "am-editorial-copy" };
-var _hoisted_104 = { class: "am-editorial-title" };
-var _hoisted_105 = { class: "am-editorial-meta" };
-var _hoisted_106 = { key: 0 };
-var _hoisted_107 = { class: "am-editorial-actions" };
-var _hoisted_108 = {
+var _hoisted_104 = { class: "am-editorial-copy" };
+var _hoisted_105 = { class: "am-editorial-title" };
+var _hoisted_106 = { class: "am-editorial-meta" };
+var _hoisted_107 = { key: 0 };
+var _hoisted_108 = { class: "am-editorial-actions" };
+var _hoisted_109 = {
   key: 1,
   class: "am-empty-box"
 };
-var _hoisted_109 = {
+var _hoisted_110 = {
   key: 2,
   class: "am-track-list",
   style: { "margin-top": "8px" }
 };
-var _hoisted_110 = {
+var _hoisted_111 = {
   key: 3,
   class: "am-empty-inline",
   style: { "margin-top": "14px" }
 };
-var _hoisted_111 = { key: "report:root" };
-var _hoisted_1122 = { class: "am-scrobble-strip" };
-var _hoisted_113 = { class: "am-scrobble-left" };
-var _hoisted_114 = { class: "am-scrobble-copy" };
-var _hoisted_115 = {
+var _hoisted_1122 = { key: "report:root" };
+var _hoisted_113 = { class: "am-scrobble-strip" };
+var _hoisted_114 = { class: "am-scrobble-left" };
+var _hoisted_115 = { class: "am-scrobble-copy" };
+var _hoisted_116 = {
   class: "am-scrobble-title",
   style: { "display": "flex", "align-items": "center", "gap": "8px", "flex-wrap": "wrap" }
 };
-var _hoisted_116 = {
+var _hoisted_117 = {
   key: 0,
   class: "am-sync-chip"
 };
-var _hoisted_117 = { class: "am-scrobble-sub" };
-var _hoisted_118 = { class: "am-scrobble-right" };
-var _hoisted_119 = {
+var _hoisted_118 = { class: "am-scrobble-sub" };
+var _hoisted_119 = { class: "am-scrobble-right" };
+var _hoisted_120 = {
   key: 0,
-  class: "am-empty-card",
-  style: { "margin-top": "16px" }
+  class: "am-empty-box",
+  style: { "margin-top": "18px" }
 };
-var _hoisted_120 = { class: "am-empty-icon" };
 var _hoisted_121 = { class: "am-replay-bento" };
 var _hoisted_1222 = { class: "am-replay-card highlight" };
 var _hoisted_1232 = { class: "am-replay-card-head" };
@@ -23821,7 +25249,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     const startRadioAction = useAction("radio.start");
     const stopRadioAction = useAction("radio.stop");
     const updateSettingsAction = useAction("hub.updateSettings");
+    const toastAction = useAction(
+      "ui.toast"
+    );
+    const openReloginAction = useAction("auth.openRelogin");
     const viewportRef = ref4(null);
+    const playlistLoadMoreRef = ref4(null);
     const currentTab = ref4("library");
     const tabTransitionName = ref4("am-fade-slide");
     const libraryTransitionName = ref4("am-nav-push");
@@ -23835,9 +25268,27 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     const bioExpanded = ref4(false);
     const busy = ref4(false);
     const syncingLikes = ref4(false);
+    const reloginBusy = ref4(false);
     const playingPlaylistId = ref4(null);
-    const banner = ref4(null);
     const previousArtistMidBeforeAlbum = ref4("");
+    function notify(level, rawMsg) {
+      const message = (rawMsg instanceof Error ? rawMsg.message : String(rawMsg || "")).trim();
+      if (!message) return;
+      if (/^未开启「.+?」权限/.test(message) || /登录已过期且自动续期失败/.test(message)) return;
+      void toastAction({ level, message }).catch(() => {
+      });
+    }
+    async function handleOpenRelogin() {
+      if (reloginBusy.value) return;
+      reloginBusy.value = true;
+      try {
+        await openReloginAction();
+      } catch (err) {
+        notify("error", err);
+      } finally {
+        reloginBusy.value = false;
+      }
+    }
     const activeLibraryPlaylist = ref4(null);
     const activeProfileView = ref4(null);
     const clientArtistView = ref4(null);
@@ -23866,6 +25317,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     let pollTimer = null;
     let scrobblePollTimer = null;
     let viewportResizeObserver = null;
+    let loadMoreObserver = null;
     const showPushModal = ref4(false);
     const showCreateModal = ref4(false);
     const showSyncLikesModal = ref4(false);
@@ -24087,6 +25539,17 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         isProgrammaticScroll = false;
       });
     }
+    function checkAutoLoadMore() {
+      const el = viewportRef.value;
+      const cur = activeLibraryPlaylist.value;
+      if (!el || !isPageVisible.value || el.clientHeight <= 0 || currentTab.value !== "library" || !cur || !cur.nextCursor || cur.loading || cur.loadingMore || cur.loadMoreError || Boolean(playlistTrackFilter.value.trim())) {
+        return;
+      }
+      const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (remaining <= 360) {
+        void loadMorePlaylistTracks();
+      }
+    }
     function handleViewportScroll() {
       closeCtxMenu();
       if (isProgrammaticScroll) return;
@@ -24097,6 +25560,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
       const el = viewportRef.value;
       if (!el || !isPageVisible.value || el.clientHeight <= 0) return;
       scrollPositions.set(getActiveStageScrollKey(), el.scrollTop);
+      checkAutoLoadMore();
     }
     function onStageBeforeLeave() {
       isTransitioningStage = true;
@@ -24110,6 +25574,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
       if (!userScrolledDuringEnter && viewportRef.value && Math.abs(viewportRef.value.scrollTop - pendingScrollTop.value) > 2) {
         setViewportScrollInstant(pendingScrollTop.value);
       }
+      checkAutoLoadMore();
     }
     const filteredQqPlaylists = computed(() => {
       const all = state.value?.qqPlaylists || [];
@@ -24126,22 +25591,18 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
       if (!q) return list;
       return list.filter((item) => item.name.toLowerCase().includes(q));
     });
-    async function runTask(fn, okText) {
+    async function runTask(fn, okText, opts) {
       if (busy.value) return;
       busy.value = true;
-      banner.value = null;
       try {
         const res = await fn();
         if (okText) {
-          banner.value = { kind: "ok", text: okText };
-        } else if (res?.message) {
-          banner.value = { kind: "ok", text: String(res.message) };
+          notify("success", okText);
+        } else if (!opts?.suppressResultToast && res?.message) {
+          notify(res?.cancelled ? "info" : "success", String(res.message));
         }
       } catch (err) {
-        banner.value = {
-          kind: "err",
-          text: err instanceof Error ? err.message : String(err)
-        };
+        notify("error", err);
       } finally {
         busy.value = false;
       }
@@ -24206,10 +25667,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         await refreshReportAction();
         lastPollAt.value = Date.now();
       } catch (err) {
-        banner.value = {
-          kind: "err",
-          text: err instanceof Error ? err.message : String(err)
-        };
+        notify("error", err);
       } finally {
         reportRefreshing.value = false;
       }
@@ -24231,8 +25689,10 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
             nextCursor: cached.nextCursor,
             loading: false,
             loadingMore: false,
+            loadMoreError: void 0,
             error: void 0
           };
+          void nextTick4(() => checkAutoLoadMore());
         }
         return;
       }
@@ -24272,17 +25732,21 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
           nextCursor: res?.nextCursor,
           loading: false,
           loadingMore: false,
+          loadMoreError: void 0,
           error: void 0
         };
+        void nextTick4(() => checkAutoLoadMore());
       } catch (err) {
         if (seq !== playlistFetchSeq || !activeLibraryPlaylist.value || playlistCacheKey(activeLibraryPlaylist.value) !== cacheKey) {
           return;
         }
+        const errMsg = err instanceof Error ? err.message : String(err);
+        notify("error", errMsg);
         activeLibraryPlaylist.value = {
           ...activeLibraryPlaylist.value,
           loading: false,
           loadingMore: false,
-          error: err instanceof Error ? err.message : String(err)
+          error: errMsg
         };
       }
     }
@@ -24310,7 +25774,8 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         tracks: cacheValid && cached ? cached.tracks : [],
         nextCursor: cacheValid && cached ? cached.nextCursor : void 0,
         loading: !cacheValid,
-        loadingMore: false
+        loadingMore: false,
+        loadMoreError: void 0
       };
       if (!cacheValid) {
         void fetchAndHydrateLibraryPlaylist(
@@ -24326,6 +25791,8 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
           },
           force
         );
+      } else {
+        void nextTick4(() => checkAutoLoadMore());
       }
     }
     function closeLibraryPlaylistDetail() {
@@ -24342,14 +25809,17 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
       if (!cur) return;
       cur.loading = true;
       cur.error = void 0;
+      cur.loadMoreError = void 0;
       void fetchAndHydrateLibraryPlaylist(cur, true);
     }
-    async function loadMorePlaylistTracks() {
+    async function loadMorePlaylistTracks(manual = false) {
       const cur = activeLibraryPlaylist.value;
       if (!cur || !cur.nextCursor || cur.loadingMore) return;
+      if (!manual && cur.loadMoreError) return;
       const cacheKey = playlistCacheKey(cur);
       const cursor = cur.nextCursor;
       cur.loadingMore = true;
+      cur.loadMoreError = void 0;
       try {
         const res = await fetchPlaylistTracksAction({
           id: cur.id,
@@ -24371,6 +25841,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         );
         activeLibraryPlaylist.value.tracks = [...activeLibraryPlaylist.value.tracks, ...appended];
         activeLibraryPlaylist.value.nextCursor = res?.nextCursor;
+        activeLibraryPlaylist.value.loadMoreError = void 0;
         const cached = playlistClientCache.get(cacheKey);
         if (cached) {
           playlistClientCache.set(cacheKey, {
@@ -24380,11 +25851,13 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
             cachedAt: Date.now()
           });
         }
+        void nextTick4(() => checkAutoLoadMore());
       } catch (err) {
-        banner.value = {
-          kind: "err",
-          text: err instanceof Error ? err.message : String(err)
-        };
+        const msg = err instanceof Error ? err.message : String(err);
+        if (activeLibraryPlaylist.value && playlistCacheKey(activeLibraryPlaylist.value) === cacheKey) {
+          activeLibraryPlaylist.value.loadMoreError = msg;
+        }
+        notify("error", msg);
       } finally {
         if (activeLibraryPlaylist.value && playlistCacheKey(activeLibraryPlaylist.value) === cacheKey) {
           activeLibraryPlaylist.value.loadingMore = false;
@@ -24438,22 +25911,18 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     async function handleDirectPlayPlaylist(pl) {
       if (playingPlaylistId.value) return;
       playingPlaylistId.value = pl.id;
-      banner.value = null;
       try {
         const res = await playPlaylistAction({
           id: pl.id,
           dirId: pl.dirId,
           isFavoriteDir: pl.isFavoriteDir
         });
-        banner.value = {
-          kind: "ok",
-          text: res?.count ? `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.name}\u300D(${res.count} \u9996)` : `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.name}\u300D`
-        };
+        notify(
+          "success",
+          res?.count ? `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.name}\u300D(${res.count} \u9996)` : `\u5DF2\u5F00\u59CB\u64AD\u653E\u300C${pl.name}\u300D`
+        );
       } catch (err) {
-        banner.value = {
-          kind: "err",
-          text: err instanceof Error ? err.message : String(err)
-        };
+        notify("error", err);
       } finally {
         if (playingPlaylistId.value === pl.id) {
           playingPlaylistId.value = null;
@@ -24506,10 +25975,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         if (seq !== profileFetchSeq || activeProfileView.value?.cardId !== card.id) {
           return;
         }
+        const errMsg = err instanceof Error ? err.message : String(err);
+        notify("error", errMsg);
         activeProfileView.value = {
           ...activeProfileView.value,
           loading: false,
-          error: err instanceof Error ? err.message : String(err)
+          error: errMsg
         };
       }
     }
@@ -24600,10 +26071,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         };
       } catch (err) {
         if (seq !== exploreFetchSeq || !clientArtistView.value) return;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        notify("error", errMsg);
         clientArtistView.value = {
           ...clientArtistView.value,
           loading: false,
-          error: err instanceof Error ? err.message : String(err)
+          error: errMsg
         };
       }
     }
@@ -24641,10 +26114,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         };
       } catch (err) {
         if (seq !== exploreFetchSeq || !clientAlbumView.value) return;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        notify("error", errMsg);
         clientAlbumView.value = {
           ...clientAlbumView.value,
           loading: false,
-          error: err instanceof Error ? err.message : String(err)
+          error: errMsg
         };
       }
     }
@@ -24880,7 +26355,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         description: pl.description,
         dirId: pl.dirId,
         isFavoriteDir: pl.isFavoriteDir
-      });
+      }).catch((err) => notify("error", err));
     }
     function closeCtxMenu() {
       ctxMenu.value.open = false;
@@ -24893,12 +26368,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
       try {
         if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(text);
-          banner.value = { kind: "ok", text: `\u5DF2\u590D\u5236${label}` };
+          notify("success", `\u5DF2\u590D\u5236${label}`);
           return;
         }
       } catch {
       }
-      banner.value = { kind: "ok", text: `${label}\uFF1A${text}` };
+      notify("info", `${label}\uFF1A${text}`);
     }
     function openLibraryPlaylistMenu(e, pl) {
       const shareId = String(pl.id || "").replace(/^dir:/, "");
@@ -25041,18 +26516,22 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
             });
             return { message: `\u5DF2\u56F4\u7ED5\u300C${snap?.seedTitle || track.title}\u300D\u5F00\u542F\u76F8\u4F3C\u6F2B\u6E38` };
           }),
-          like: () => runTask(async () => {
-            const res = await likeQqTrackAction({
-              songMid: track.id,
-              liked: true,
-              songId: track.songId
-            });
-            playlistClientCache.delete("dir:201");
-            if (activeLibraryPlaylist.value?.isFavoriteDir) {
-              void fetchAndHydrateLibraryPlaylist(activeLibraryPlaylist.value, true);
-            }
-            return res;
-          }),
+          like: () => runTask(
+            async () => {
+              const res = await likeQqTrackAction({
+                songMid: track.id,
+                liked: true,
+                songId: track.songId
+              });
+              playlistClientCache.delete("dir:201");
+              if (activeLibraryPlaylist.value?.isFavoriteDir) {
+                void fetchAndHydrateLibraryPlaylist(activeLibraryPlaylist.value, true);
+              }
+              return res;
+            },
+            void 0,
+            { suppressResultToast: true }
+          ),
           artist: () => {
             if (primaryArtist?.mid) {
               openArtist(primaryArtist.mid, { name: primaryArtist.name, direction: "push" });
@@ -25096,14 +26575,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     async function handleConfirmSyncLikes() {
       if (syncingLikes.value) return;
       syncingLikes.value = true;
-      banner.value = null;
       try {
-        const res = await syncFavoritesAction({ removeStale: removeStaleLikes.value });
+        await syncFavoritesAction({ removeStale: removeStaleLikes.value });
         showSyncLikesModal.value = false;
         playlistClientCache.delete("dir:201");
-        if (res?.message) banner.value = { kind: "ok", text: String(res.message) };
       } catch (err) {
-        banner.value = { kind: "err", text: err instanceof Error ? err.message : String(err) };
+        notify("error", err);
       } finally {
         syncingLikes.value = false;
       }
@@ -25113,39 +26590,43 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         (p) => p.id === selectedLocalId.value
       );
       if (!localItem) {
-        banner.value = { kind: "err", text: "\u8BF7\u5148\u5728\u5DE6\u4FA7\u9009\u62E9\u4E00\u4E2A\u8981\u63A8\u9001\u7684\u6F9C\u97F3\u6B4C\u5355" };
+        notify("warning", "\u8BF7\u5148\u5728\u5DE6\u4FA7\u9009\u62E9\u4E00\u4E2A\u8981\u63A8\u9001\u7684\u6F9C\u97F3\u6B4C\u5355");
         return;
       }
-      await runTask(async () => {
-        if (selectedQqTarget.value === "__new__") {
-          const targetName = (newQqPlaylistName.value.trim() || localItem.name).trim();
-          const res2 = await pushPlaylistAction({
+      await runTask(
+        async () => {
+          if (selectedQqTarget.value === "__new__") {
+            const targetName = (newQqPlaylistName.value.trim() || localItem.name).trim();
+            const res2 = await pushPlaylistAction({
+              localPlaylistId: localItem.id,
+              localLocation: localItem.location,
+              createNewName: targetName
+            });
+            showPushModal.value = false;
+            newQqPlaylistName.value = "";
+            return res2;
+          }
+          const owned = ownedQqPlaylists.value.find((p) => String(p.dirId) === selectedQqTarget.value);
+          if (!owned?.dirId) {
+            throw new Error("\u8BF7\u9009\u62E9\u6709\u6548\u7684\u76EE\u6807 QQ\u97F3\u4E50\u81EA\u5EFA\u6B4C\u5355");
+          }
+          const res = await pushPlaylistAction({
             localPlaylistId: localItem.id,
             localLocation: localItem.location,
-            createNewName: targetName
+            targetDirId: owned.dirId,
+            targetTid: /^\d+$/.test(owned.id) ? Number(owned.id) : 0,
+            targetName: owned.name
           });
+          playlistClientCache.delete(playlistCacheKey(owned));
+          if (activeLibraryPlaylist.value && activeLibraryPlaylist.value.dirId === owned.dirId) {
+            void fetchAndHydrateLibraryPlaylist(activeLibraryPlaylist.value, true);
+          }
           showPushModal.value = false;
-          newQqPlaylistName.value = "";
-          return res2;
-        }
-        const owned = ownedQqPlaylists.value.find((p) => String(p.dirId) === selectedQqTarget.value);
-        if (!owned?.dirId) {
-          throw new Error("\u8BF7\u9009\u62E9\u6709\u6548\u7684\u76EE\u6807 QQ\u97F3\u4E50\u81EA\u5EFA\u6B4C\u5355");
-        }
-        const res = await pushPlaylistAction({
-          localPlaylistId: localItem.id,
-          localLocation: localItem.location,
-          targetDirId: owned.dirId,
-          targetTid: /^\d+$/.test(owned.id) ? Number(owned.id) : 0,
-          targetName: owned.name
-        });
-        playlistClientCache.delete(playlistCacheKey(owned));
-        if (activeLibraryPlaylist.value && activeLibraryPlaylist.value.dirId === owned.dirId) {
-          void fetchAndHydrateLibraryPlaylist(activeLibraryPlaylist.value, true);
-        }
-        showPushModal.value = false;
-        return res;
-      });
+          return res;
+        },
+        void 0,
+        { suppressResultToast: true }
+      );
     }
     async function handleConfirmCreatePlaylist() {
       const name = standaloneQqPlaylistName.value.trim();
@@ -25173,6 +26654,32 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     function toggleSetting(patch) {
       void runTask(() => updateSettingsAction(patch));
     }
+    watch4(playlistLoadMoreRef, (sentinel) => {
+      if (loadMoreObserver) {
+        loadMoreObserver.disconnect();
+        loadMoreObserver = null;
+      }
+      if (!sentinel || typeof IntersectionObserver === "undefined") return;
+      loadMoreObserver = new IntersectionObserver(
+        (entries) => {
+          const hit = entries.some((entry) => entry.isIntersecting);
+          if (hit && !activeLibraryPlaylist.value?.loadMoreError) {
+            void loadMorePlaylistTracks(false);
+          }
+        },
+        {
+          root: viewportRef.value,
+          rootMargin: "0px 0px 320px 0px",
+          threshold: 0
+        }
+      );
+      loadMoreObserver.observe(sentinel);
+    });
+    watch4(playlistTrackFilter, (q) => {
+      if (!q.trim()) {
+        void nextTick4(() => checkAutoLoadMore());
+      }
+    });
     function consumePendingExploreTarget(target = state.value?.pendingExploreTarget) {
       if (!target?.seq || target.seq <= lastHandledPendingSeq) return;
       lastHandledPendingSeq = target.seq;
@@ -25329,6 +26836,9 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               setViewportScrollInstant(savedTop);
             }
           }
+          if (nowVisible) {
+            checkAutoLoadMore();
+          }
         });
         viewportResizeObserver.observe(viewportRef.value);
       }
@@ -25344,13 +26854,18 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
           currentTab.value = "explore";
         }
         consumePendingExploreTarget(res?.pendingExploreTarget || state.value?.pendingExploreTarget);
-      } catch {
+      } catch (err) {
+        notify("error", err);
       } finally {
         scheduleNextPoll();
       }
     });
     onBeforeUnmount5(() => {
       clearPollTimers();
+      if (loadMoreObserver) {
+        loadMoreObserver.disconnect();
+        loadMoreObserver = null;
+      }
       if (viewportResizeObserver) {
         viewportResizeObserver.disconnect();
         viewportResizeObserver = null;
@@ -25387,30 +26902,50 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                   _createElementVNode8(
                     "span",
                     _hoisted_93,
-                    _toDisplayString6(_unref6(state).signedIn ? _unref6(state).account?.nickname : "QQ\u97F3\u4E50"),
+                    _toDisplayString6(_unref6(state).signedIn ? _unref6(state).account?.nickname : _unref6(state).authExpired && _unref6(state).authExpiredAccountName ? _unref6(state).authExpiredAccountName : "QQ\u97F3\u4E50"),
                     1
                     /* TEXT */
                   ),
-                  _unref6(state).signedIn && _unref6(state).account?.vipLevel === "SVIP" ? (_openBlock9(), _createElementBlock9("span", _hoisted_102, " SVIP ")) : _unref6(state).signedIn && _unref6(state).account?.vipLevel === "VIP" ? (_openBlock9(), _createElementBlock9("span", _hoisted_112, " \u7EFF\u94BB ")) : _createCommentVNode8("v-if", true)
+                  _unref6(state).signedIn && _unref6(state).account?.vipLevel === "SVIP" ? (_openBlock9(), _createElementBlock9("span", _hoisted_102, " SVIP ")) : _unref6(state).signedIn && _unref6(state).account?.vipLevel === "VIP" ? (_openBlock9(), _createElementBlock9("span", _hoisted_112, " \u7EFF\u94BB ")) : _unref6(state).authExpired && !_unref6(state).signedIn ? (_openBlock9(), _createElementBlock9("span", _hoisted_123, " \u767B\u5F55\u5DF2\u8FC7\u671F ")) : _createCommentVNode8("v-if", true)
                 ]),
                 _createElementVNode8(
                   "span",
-                  _hoisted_123,
-                  _toDisplayString6(_unref6(state).signedIn ? `\u97F3\u4E50\u53F7 ${_unref6(state).account?.uin}` : "\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u767B\u5F55\u53EF\u540C\u6B65\u6B4C\u5355\u4E0E\u4F1A\u5458\u66F2\u5E93"),
+                  _hoisted_133,
+                  _toDisplayString6(_unref6(state).signedIn ? `\u97F3\u4E50\u53F7 ${_unref6(state).account?.uin}` : _unref6(state).authExpired ? "\u767B\u5F55\u51ED\u636E\u5DF2\u5931\u6548\uFF0C\u8BF7\u70B9\u51FB\u53F3\u4FA7\u6309\u94AE\u91CD\u65B0\u626B\u7801\u6216\u8F93\u5165 Cookie \u767B\u5F55" : "\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u767B\u5F55\u53EF\u540C\u6B65\u6B4C\u5355\u4E0E\u4F1A\u5458\u66F2\u5E93"),
                   1
                   /* TEXT */
                 )
               ])
             ]),
-            _createElementVNode8("div", _hoisted_133, [
-              _unref6(state).radio?.active ? (_openBlock9(), _createElementBlock9("button", {
+            _createElementVNode8("div", _hoisted_143, [
+              _unref6(state).authExpired && !_unref6(state).signedIn ? (_openBlock9(), _createBlock5(UiButton_default, {
                 key: 0,
+                variant: "primary",
+                size: "sm",
+                pill: "",
+                loading: reloginBusy.value,
+                onClick: handleOpenRelogin
+              }, {
+                default: _withCtx3(() => [..._cache[71] || (_cache[71] = [
+                  _createElementVNode8(
+                    "span",
+                    null,
+                    "\u91CD\u65B0\u767B\u5F55",
+                    -1
+                    /* CACHED */
+                  )
+                ])]),
+                _: 1
+                /* STABLE */
+              }, 8, ["loading"])) : _createCommentVNode8("v-if", true),
+              _unref6(state).radio?.active ? (_openBlock9(), _createElementBlock9("button", {
+                key: 1,
                 type: "button",
                 class: "am-live-radio-pill",
                 title: "\u70B9\u51FB\u9000\u51FA\u6F2B\u6E38\u5E76\u8FD8\u539F\u539F\u961F\u5217",
-                onClick: _cache[0] || (_cache[0] = ($event) => runTask(() => _unref6(stopRadioAction)({ restore: true })))
+                onClick: _cache[0] || (_cache[0] = ($event) => runTask(() => _unref6(stopRadioAction)({ restore: true }), void 0, { suppressResultToast: true }))
               }, [
-                _cache[71] || (_cache[71] = _createElementVNode8(
+                _cache[72] || (_cache[72] = _createElementVNode8(
                   "span",
                   { class: "am-eq" },
                   [
@@ -25422,7 +26957,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                   -1
                   /* CACHED */
                 )),
-                _cache[72] || (_cache[72] = _createElementVNode8(
+                _cache[73] || (_cache[73] = _createElementVNode8(
                   "span",
                   null,
                   "\u6F2B\u6E38\u4E2D \xB7 \u9000\u51FA\u8FD8\u539F",
@@ -25455,39 +26990,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
             ])
           ])
         ]),
-        _createElementVNode8("div", _hoisted_143, [
-          _createCommentVNode8(" Feedback Banner "),
-          _createVNode4(_Transition3, { name: "am-fade-slide" }, {
-            default: _withCtx3(() => [
-              banner.value ? (_openBlock9(), _createElementBlock9(
-                "div",
-                {
-                  key: 0,
-                  class: _normalizeClass7(["am-toast-bar", banner.value.kind])
-                },
-                [
-                  _createElementVNode8(
-                    "span",
-                    null,
-                    _toDisplayString6(banner.value.text),
-                    1
-                    /* TEXT */
-                  ),
-                  _createElementVNode8("button", {
-                    type: "button",
-                    class: "am-toast-close",
-                    onClick: _cache[2] || (_cache[2] = ($event) => banner.value = null)
-                  }, [
-                    _createVNode4(_unref6(X), { size: 14 })
-                  ])
-                ],
-                2
-                /* CLASS */
-              )) : _createCommentVNode8("v-if", true)
-            ]),
-            _: 1
-            /* STABLE */
-          }),
+        _createElementVNode8("div", _hoisted_152, [
           _createVNode4(_Transition3, {
             name: tabTransitionName.value,
             mode: "out-in",
@@ -25497,7 +27000,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
             onEnterCancelled: onStageAfterEnter
           }, {
             default: _withCtx3(() => [
-              currentTab.value === "library" ? (_openBlock9(), _createElementBlock9("section", _hoisted_152, [
+              currentTab.value === "library" ? (_openBlock9(), _createElementBlock9("section", _hoisted_162, [
                 _createVNode4(_Transition3, {
                   name: libraryTransitionName.value,
                   mode: "out-in",
@@ -25511,14 +27014,14 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       key: `lib-playlist:${activeLibraryPlaylist.value.id}`,
                       class: "am-detail-page"
                     }, [
-                      _createElementVNode8("nav", _hoisted_162, [
+                      _createElementVNode8("nav", _hoisted_172, [
                         _createElementVNode8("button", {
                           type: "button",
                           class: "am-back-pill",
                           onClick: closeLibraryPlaylistDetail
                         }, [
                           _createVNode4(_unref6(ArrowLeft), { size: 14.5 }),
-                          _cache[73] || (_cache[73] = _createElementVNode8(
+                          _cache[74] || (_cache[74] = _createElementVNode8(
                             "span",
                             null,
                             "\u6211\u7684\u66F2\u5E93",
@@ -25527,7 +27030,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           ))
                         ])
                       ]),
-                      _createElementVNode8("div", _hoisted_172, [
+                      _createElementVNode8("div", _hoisted_182, [
                         activeLibraryPlaylist.value.cover ? (_openBlock9(), _createElementBlock9(
                           "div",
                           {
@@ -25544,30 +27047,30 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           src: activeLibraryPlaylist.value.cover,
                           class: "am-editorial-art album",
                           alt: ""
-                        }, null, 8, _hoisted_182)) : activeLibraryPlaylist.value.isFavoriteDir ? (_openBlock9(), _createElementBlock9("div", _hoisted_192, [
+                        }, null, 8, _hoisted_192)) : activeLibraryPlaylist.value.isFavoriteDir ? (_openBlock9(), _createElementBlock9("div", _hoisted_20, [
                           _createVNode4(_unref6(Heart), {
                             size: 40,
                             fill: "currentColor"
                           })
-                        ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_20, [
+                        ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_21, [
                           _createVNode4(_unref6(Music2), { size: 36 })
                         ])),
-                        _createElementVNode8("div", _hoisted_21, [
+                        _createElementVNode8("div", _hoisted_222, [
                           _createElementVNode8(
                             "span",
-                            _hoisted_222,
+                            _hoisted_232,
                             _toDisplayString6(activeLibraryPlaylist.value.isFavoriteDir ? "FAVORITES \xB7 \u7EA2\u5FC3\u66F2\u5E93" : activeLibraryPlaylist.value.owned ? "PLAYLIST \xB7 \u81EA\u5EFA\u6B4C\u5355" : "COLLECTION \xB7 \u6536\u85CF\u6B4C\u5355"),
                             1
                             /* TEXT */
                           ),
                           _createElementVNode8(
                             "h1",
-                            _hoisted_232,
+                            _hoisted_242,
                             _toDisplayString6(activeLibraryPlaylist.value.title),
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode8("div", _hoisted_242, [
+                          _createElementVNode8("div", _hoisted_252, [
                             _createElementVNode8(
                               "span",
                               null,
@@ -25589,13 +27092,13 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               key: 0,
                               class: _normalizeClass7(["am-editorial-bio", { expanded: bioExpanded.value }]),
                               title: "\u70B9\u51FB\u5C55\u5F00\u6216\u6536\u8D77\u7B80\u4ECB",
-                              onClick: _cache[3] || (_cache[3] = ($event) => bioExpanded.value = !bioExpanded.value)
+                              onClick: _cache[2] || (_cache[2] = ($event) => bioExpanded.value = !bioExpanded.value)
                             },
                             _toDisplayString6(activeLibraryPlaylist.value.description),
                             3
                             /* TEXT, CLASS */
                           )) : _createCommentVNode8("v-if", true),
-                          _createElementVNode8("div", _hoisted_252, [
+                          _createElementVNode8("div", _hoisted_262, [
                             _createVNode4(UiButton_default, {
                               variant: "primary",
                               size: "md",
@@ -25609,7 +27112,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                   size: 14,
                                   fill: "currentColor"
                                 }),
-                                _cache[74] || (_cache[74] = _createElementVNode8(
+                                _cache[75] || (_cache[75] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u64AD\u653E\u5168\u90E8",
@@ -25625,7 +27128,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               size: "md",
                               pill: "",
                               loading: busy.value,
-                              onClick: _cache[4] || (_cache[4] = ($event) => runTask(
+                              onClick: _cache[3] || (_cache[3] = ($event) => runTask(
                                 () => _unref6(pullPlaylistAction)({
                                   playlistId: activeLibraryPlaylist.value.id,
                                   name: activeLibraryPlaylist.value.title
@@ -25634,7 +27137,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             }, {
                               default: _withCtx3(() => [
                                 _createVNode4(_unref6(ListPlus), { size: 14 }),
-                                _cache[75] || (_cache[75] = _createElementVNode8(
+                                _cache[76] || (_cache[76] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u540C\u6B65\u5230\u672C\u5730",
@@ -25650,11 +27153,11 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               variant: "secondary",
                               size: "md",
                               pill: "",
-                              onClick: _cache[5] || (_cache[5] = ($event) => openPushToPlaylist(activeLibraryPlaylist.value.dirId))
+                              onClick: _cache[4] || (_cache[4] = ($event) => openPushToPlaylist(activeLibraryPlaylist.value.dirId))
                             }, {
                               default: _withCtx3(() => [
                                 _createVNode4(_unref6(Upload), { size: 14 }),
-                                _cache[76] || (_cache[76] = _createElementVNode8(
+                                _cache[77] || (_cache[77] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u63A8\u9001\u672C\u5730\u5230\u6B64",
@@ -25673,7 +27176,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             }, {
                               default: _withCtx3(() => [
                                 _createVNode4(_unref6(ExternalLink), { size: 13.5 }),
-                                _cache[77] || (_cache[77] = _createElementVNode8(
+                                _cache[78] || (_cache[78] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u5728\u6F9C\u97F3\u6B4C\u5355\u9875\u4E2D\u6253\u5F00",
@@ -25687,8 +27190,8 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           ])
                         ])
                       ]),
-                      activeLibraryPlaylist.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_262, [
-                        _createElementVNode8("div", _hoisted_272, [
+                      activeLibraryPlaylist.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_272, [
+                        _createElementVNode8("div", _hoisted_28, [
                           _createVNode4(_unref6(Search), {
                             size: 13.5,
                             class: "am-playlist-filter-icon"
@@ -25696,7 +27199,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           _withDirectives(_createElementVNode8(
                             "input",
                             {
-                              "onUpdate:modelValue": _cache[6] || (_cache[6] = ($event) => playlistTrackFilter.value = $event),
+                              "onUpdate:modelValue": _cache[5] || (_cache[5] = ($event) => playlistTrackFilter.value = $event),
                               type: "text",
                               class: "am-playlist-filter-input",
                               placeholder: "\u5728\u5F53\u524D\u6B4C\u5355\u7B5B\u9009\u6B4C\u66F2\u3001\u6B4C\u624B\u6216\u4E13\u8F91\u2026"
@@ -25712,12 +27215,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             type: "button",
                             class: "am-playlist-filter-clear",
                             title: "\u6E05\u9664\u7B5B\u9009",
-                            onClick: _cache[7] || (_cache[7] = ($event) => playlistTrackFilter.value = "")
+                            onClick: _cache[6] || (_cache[6] = ($event) => playlistTrackFilter.value = "")
                           }, [
                             _createVNode4(_unref6(X), { size: 11.5 })
                           ])) : _createCommentVNode8("v-if", true)
                         ]),
-                        _createElementVNode8("span", _hoisted_28, [
+                        _createElementVNode8("span", _hoisted_29, [
                           _createTextVNode(
                             " \u5DF2\u52A0\u8F7D " + _toDisplayString6(filteredLibraryPlaylistTracks.value.length) + " ",
                             1
@@ -25736,7 +27239,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             64
                             /* STABLE_FRAGMENT */
                           )) : _createCommentVNode8("v-if", true),
-                          _cache[78] || (_cache[78] = _createTextVNode(
+                          _cache[79] || (_cache[79] = _createTextVNode(
                             " \u9996 ",
                             -1
                             /* CACHED */
@@ -25746,9 +27249,9 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       activeLibraryPlaylist.value.loading && !activeLibraryPlaylist.value.tracks.length ? (_openBlock9(), _createBlock5(TrackListSkeleton_default, {
                         key: 1,
                         count: 8
-                      })) : activeLibraryPlaylist.value.error && !activeLibraryPlaylist.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_29, [
+                      })) : activeLibraryPlaylist.value.error && !activeLibraryPlaylist.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_30, [
                         _createVNode4(_unref6(Music2), { size: 32 }),
-                        _cache[80] || (_cache[80] = _createElementVNode8(
+                        _cache[81] || (_cache[81] = _createElementVNode8(
                           "h3",
                           null,
                           "\u8BFB\u53D6\u6B4C\u5355\u66F2\u76EE\u5931\u8D25",
@@ -25770,7 +27273,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         }, {
                           default: _withCtx3(() => [
                             _createVNode4(_unref6(RefreshCw), { size: 13 }),
-                            _cache[79] || (_cache[79] = _createElementVNode8(
+                            _cache[80] || (_cache[80] = _createElementVNode8(
                               "span",
                               null,
                               "\u91CD\u8BD5\u52A0\u8F7D",
@@ -25781,7 +27284,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           _: 1
                           /* STABLE */
                         })
-                      ])) : filteredLibraryPlaylistTracks.value.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_30, [
+                      ])) : filteredLibraryPlaylistTracks.value.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_31, [
                         (_openBlock9(true), _createElementBlock9(
                           _Fragment6,
                           null,
@@ -25790,10 +27293,10 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               key: track.id,
                               track,
                               index: idx,
-                              onPlay: _cache[8] || (_cache[8] = (t) => playTrackFromList(filteredLibraryPlaylistTracks.value, t)),
-                              onOpenArtist: _cache[9] || (_cache[9] = (mid, name) => openArtist(mid, { name, direction: "push" })),
-                              onOpenAlbum: _cache[10] || (_cache[10] = (mid, title, artworkUrl, artist) => openAlbum(mid, { title, artworkUrl, artistName: artist })),
-                              onContextmenu: _cache[11] || (_cache[11] = (e, t) => openTrackMenu(e, t, filteredLibraryPlaylistTracks.value))
+                              onPlay: _cache[7] || (_cache[7] = (t) => playTrackFromList(filteredLibraryPlaylistTracks.value, t)),
+                              onOpenArtist: _cache[8] || (_cache[8] = (mid, name) => openArtist(mid, { name, direction: "push" })),
+                              onOpenAlbum: _cache[9] || (_cache[9] = (mid, title, artworkUrl, artist) => openAlbum(mid, { title, artworkUrl, artistName: artist })),
+                              onContextmenu: _cache[10] || (_cache[10] = (e, t) => openTrackMenu(e, t, filteredLibraryPlaylistTracks.value))
                             }, null, 8, ["track", "index"]);
                           }),
                           128
@@ -25801,35 +27304,58 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         ))
                       ])) : (_openBlock9(), _createElementBlock9(
                         "div",
-                        _hoisted_31,
+                        _hoisted_322,
                         _toDisplayString6(playlistTrackFilter.value.trim() ? "\u5F53\u524D\u7B5B\u9009\u6761\u4EF6\u4E0B\u6CA1\u6709\u5339\u914D\u7684\u6B4C\u66F2" : "\u8BE5\u6B4C\u5355\u6682\u65F6\u8FD8\u6CA1\u6709\u66F2\u76EE"),
                         1
                         /* TEXT */
                       )),
-                      activeLibraryPlaylist.value.nextCursor && !playlistTrackFilter.value.trim() ? (_openBlock9(), _createElementBlock9("div", _hoisted_322, [
-                        _createVNode4(UiButton_default, {
-                          variant: "secondary",
-                          size: "sm",
-                          pill: "",
-                          loading: activeLibraryPlaylist.value.loadingMore,
-                          onClick: loadMorePlaylistTracks
-                        }, {
-                          default: _withCtx3(() => [..._cache[81] || (_cache[81] = [
-                            _createElementVNode8(
+                      activeLibraryPlaylist.value.nextCursor && !playlistTrackFilter.value.trim() ? (_openBlock9(), _createElementBlock9(
+                        "div",
+                        {
+                          key: 5,
+                          ref_key: "playlistLoadMoreRef",
+                          ref: playlistLoadMoreRef,
+                          class: "am-playlist-load-more"
+                        },
+                        [
+                          activeLibraryPlaylist.value.loadingMore ? (_openBlock9(), _createElementBlock9("div", _hoisted_332, [
+                            _createVNode4(_unref6(RefreshCw), {
+                              size: 13.5,
+                              class: "am-spin"
+                            }),
+                            _cache[82] || (_cache[82] = _createElementVNode8(
                               "span",
                               null,
-                              "\u52A0\u8F7D\u66F4\u591A\u66F2\u76EE",
+                              "\u6B63\u5728\u81EA\u52A8\u52A0\u8F7D\u66F4\u591A\u66F2\u76EE\u2026",
                               -1
                               /* CACHED */
-                            )
-                          ])]),
-                          _: 1
-                          /* STABLE */
-                        }, 8, ["loading"])
-                      ])) : _createCommentVNode8("v-if", true)
-                    ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_332, [
-                      _createElementVNode8("div", _hoisted_342, [
-                        _createElementVNode8("div", _hoisted_352, [
+                            ))
+                          ])) : (_openBlock9(), _createBlock5(UiButton_default, {
+                            key: 1,
+                            variant: "secondary",
+                            size: "sm",
+                            pill: "",
+                            onClick: _cache[11] || (_cache[11] = ($event) => loadMorePlaylistTracks(true))
+                          }, {
+                            default: _withCtx3(() => [
+                              _createElementVNode8(
+                                "span",
+                                null,
+                                _toDisplayString6(activeLibraryPlaylist.value.loadMoreError ? "\u52A0\u8F7D\u5931\u8D25\uFF0C\u70B9\u51FB\u91CD\u8BD5" : "\u7EE7\u7EED\u52A0\u8F7D\u66F4\u591A\u66F2\u76EE"),
+                                1
+                                /* TEXT */
+                              )
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          }))
+                        ],
+                        512
+                        /* NEED_PATCH */
+                      )) : _createCommentVNode8("v-if", true)
+                    ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_342, [
+                      _createElementVNode8("div", _hoisted_352, [
+                        _createElementVNode8("div", _hoisted_362, [
                           _createElementVNode8(
                             "button",
                             {
@@ -25863,7 +27389,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             2
                             /* CLASS */
                           ),
-                          autoSyncActive.value ? (_openBlock9(), _createElementBlock9("span", _hoisted_362, [..._cache[82] || (_cache[82] = [
+                          autoSyncActive.value ? (_openBlock9(), _createElementBlock9("span", _hoisted_37, [..._cache[83] || (_cache[83] = [
                             _createElementVNode8(
                               "span",
                               { class: "am-sync-chip-dot" },
@@ -25880,7 +27406,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             )
                           ])])) : _createCommentVNode8("v-if", true)
                         ]),
-                        _createElementVNode8("div", _hoisted_37, [
+                        _createElementVNode8("div", _hoisted_38, [
                           _unref6(state).signedIn ? (_openBlock9(), _createBlock5(UiButton_default, {
                             key: 0,
                             variant: "secondary",
@@ -25889,7 +27415,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           }, {
                             default: _withCtx3(() => [
                               _createVNode4(_unref6(Heart), { size: 13 }),
-                              _cache[83] || (_cache[83] = _createElementVNode8(
+                              _cache[84] || (_cache[84] = _createElementVNode8(
                                 "span",
                                 null,
                                 "\u540C\u6B65\u300C\u6211\u559C\u6B22\u300D",
@@ -25908,7 +27434,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           }, {
                             default: _withCtx3(() => [
                               _createVNode4(_unref6(Upload), { size: 13 }),
-                              _cache[84] || (_cache[84] = _createElementVNode8(
+                              _cache[85] || (_cache[85] = _createElementVNode8(
                                 "span",
                                 null,
                                 "\u63A8\u9001\u672C\u5730\u6B4C\u5355",
@@ -25927,7 +27453,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           }, {
                             default: _withCtx3(() => [
                               _createVNode4(_unref6(Plus), { size: 13.5 }),
-                              _cache[85] || (_cache[85] = _createElementVNode8(
+                              _cache[86] || (_cache[86] = _createElementVNode8(
                                 "span",
                                 null,
                                 "\u65B0\u5EFA\u6B4C\u5355",
@@ -25945,7 +27471,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           }, {
                             default: _withCtx3(() => [
                               _createVNode4(_unref6(Link2), { size: 13 }),
-                              _cache[86] || (_cache[86] = _createElementVNode8(
+                              _cache[87] || (_cache[87] = _createElementVNode8(
                                 "span",
                                 null,
                                 "\u94FE\u63A5\u5BFC\u5165",
@@ -25958,7 +27484,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           })
                         ])
                       ]),
-                      _unref6(state).signedIn && filteredQqPlaylists.value.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_38, [
+                      _unref6(state).signedIn && filteredQqPlaylists.value.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_39, [
                         (_openBlock9(true), _createElementBlock9(
                           _Fragment6,
                           null,
@@ -25982,23 +27508,23 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           128
                           /* KEYED_FRAGMENT */
                         ))
-                      ])) : _unref6(state).signedIn ? (_openBlock9(), _createElementBlock9("div", _hoisted_39, [
+                      ])) : _unref6(state).signedIn ? (_openBlock9(), _createElementBlock9("div", _hoisted_40, [
                         _createVNode4(_unref6(Music2), { size: 36 }),
-                        _cache[89] || (_cache[89] = _createElementVNode8(
+                        _cache[90] || (_cache[90] = _createElementVNode8(
                           "h3",
                           null,
                           "\u6682\u65E0\u5339\u914D\u7684\u6B4C\u5355",
                           -1
                           /* CACHED */
                         )),
-                        _cache[90] || (_cache[90] = _createElementVNode8(
+                        _cache[91] || (_cache[91] = _createElementVNode8(
                           "p",
                           null,
                           "\u4F60\u53EF\u4EE5\u65B0\u5EFA\u4E00\u4E2A QQ\u97F3\u4E50\u81EA\u5EFA\u6B4C\u5355\uFF0C\u6216\u901A\u8FC7\u6B4C\u5355\u94FE\u63A5\u4E00\u952E\u5BFC\u5165",
                           -1
                           /* CACHED */
                         )),
-                        _createElementVNode8("div", _hoisted_40, [
+                        _createElementVNode8("div", _hoisted_41, [
                           _createVNode4(UiButton_default, {
                             variant: "primary",
                             size: "md",
@@ -26007,7 +27533,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           }, {
                             default: _withCtx3(() => [
                               _createVNode4(_unref6(Plus), { size: 14 }),
-                              _cache[87] || (_cache[87] = _createElementVNode8(
+                              _cache[88] || (_cache[88] = _createElementVNode8(
                                 "span",
                                 null,
                                 "\u65B0\u5EFA\u6B4C\u5355",
@@ -26026,7 +27552,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           }, {
                             default: _withCtx3(() => [
                               _createVNode4(_unref6(Link2), { size: 14 }),
-                              _cache[88] || (_cache[88] = _createElementVNode8(
+                              _cache[89] || (_cache[89] = _createElementVNode8(
                                 "span",
                                 null,
                                 "\u7C98\u8D34\u94FE\u63A5\u5BFC\u5165",
@@ -26038,32 +27564,56 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             /* STABLE */
                           })
                         ])
-                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_41, [
+                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_422, [
                         _createVNode4(_unref6(Heart), { size: 36 }),
-                        _cache[93] || (_cache[93] = _createElementVNode8(
+                        _createElementVNode8(
                           "h3",
                           null,
-                          "\u8FDE\u63A5\u4F60\u7684 QQ\u97F3\u4E50\u4E2A\u4EBA\u66F2\u5E93",
-                          -1
-                          /* CACHED */
-                        )),
-                        _cache[94] || (_cache[94] = _createElementVNode8(
+                          _toDisplayString6(_unref6(state).authExpired ? `QQ\u97F3\u4E50\u8D26\u53F7${_unref6(state).authExpiredAccountName ? `\u300C${_unref6(state).authExpiredAccountName}\u300D` : ""}\u767B\u5F55\u5DF2\u8FC7\u671F` : "\u8FDE\u63A5\u4F60\u7684 QQ\u97F3\u4E50\u4E2A\u4EBA\u66F2\u5E93"),
+                          1
+                          /* TEXT */
+                        ),
+                        _createElementVNode8(
                           "p",
                           null,
-                          " \u70B9\u51FB\u6F9C\u97F3\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u6DFB\u52A0\u300CQQ\u97F3\u4E50\u8D26\u53F7\u300D\uFF08\u652F\u6301\u624B\u673A QQ\u3001\u5FAE\u4FE1\u626B\u7801\u53CA Cookie\uFF09\uFF0C\u5373\u53EF\u5728\u6B64\u6D4F\u89C8\u5E76\u53CC\u5411\u540C\u6B65\u4F60\u7684\u300C\u6211\u559C\u6B22\u300D\u4E0E\u5168\u90E8\u6B4C\u5355\u3002 ",
-                          -1
-                          /* CACHED */
-                        )),
-                        _createElementVNode8("div", _hoisted_422, [
-                          _createVNode4(UiButton_default, {
+                          _toDisplayString6(_unref6(state).authExpired ? "\u5F53\u524D\u767B\u5F55\u53CA\u81EA\u52A8\u7EED\u671F\u4EE4\u724C\u5DF2\u8FC7\u671F\u3002\u70B9\u51FB\u4E0B\u65B9\u300C\u7ACB\u5373\u91CD\u65B0\u767B\u5F55\u300D\u5373\u53EF\u626B\u7801\u6216\u7C98\u8D34 Cookie \u539F\u5730\u6062\u590D\u4F60\u7684\u300C\u6211\u559C\u6B22\u300D\u4E0E\u5168\u90E8\u4E2A\u4EBA\u6B4C\u5355\u3002" : "\u70B9\u51FB\u6F9C\u97F3\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u6DFB\u52A0\u300CQQ\u97F3\u4E50\u8D26\u53F7\u300D\uFF08\u652F\u6301\u624B\u673A QQ\u3001\u5FAE\u4FE1\u626B\u7801\u53CA Cookie\uFF09\uFF0C\u5373\u53EF\u5728\u6B64\u6D4F\u89C8\u5E76\u53CC\u5411\u540C\u6B65\u4F60\u7684\u300C\u6211\u559C\u6B22\u300D\u4E0E\u5168\u90E8\u6B4C\u5355\u3002"),
+                          1
+                          /* TEXT */
+                        ),
+                        _createElementVNode8("div", _hoisted_432, [
+                          _unref6(state).authExpired ? (_openBlock9(), _createBlock5(UiButton_default, {
+                            key: 0,
                             variant: "primary",
+                            size: "md",
+                            pill: "",
+                            loading: reloginBusy.value,
+                            onClick: handleOpenRelogin
+                          }, {
+                            default: _withCtx3(() => [
+                              !reloginBusy.value ? (_openBlock9(), _createBlock5(_unref6(RefreshCw), {
+                                key: 0,
+                                size: 14
+                              })) : _createCommentVNode8("v-if", true),
+                              _cache[92] || (_cache[92] = _createElementVNode8(
+                                "span",
+                                null,
+                                "\u7ACB\u5373\u91CD\u65B0\u767B\u5F55",
+                                -1
+                                /* CACHED */
+                              ))
+                            ]),
+                            _: 1
+                            /* STABLE */
+                          }, 8, ["loading"])) : _createCommentVNode8("v-if", true),
+                          _createVNode4(UiButton_default, {
+                            variant: _unref6(state).authExpired ? "secondary" : "primary",
                             size: "md",
                             pill: "",
                             onClick: _cache[21] || (_cache[21] = ($event) => _unref6(openImportDialog)())
                           }, {
                             default: _withCtx3(() => [
                               _createVNode4(_unref6(Link2), { size: 14 }),
-                              _cache[91] || (_cache[91] = _createElementVNode8(
+                              _cache[93] || (_cache[93] = _createElementVNode8(
                                 "span",
                                 null,
                                 "\u514D\u767B\u5F55\u5BFC\u5165\u516C\u5F00\u6B4C\u5355\u94FE\u63A5",
@@ -26073,7 +27623,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             ]),
                             _: 1
                             /* STABLE */
-                          }),
+                          }, 8, ["variant"]),
                           _createVNode4(UiButton_default, {
                             variant: "secondary",
                             size: "md",
@@ -26082,7 +27632,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           }, {
                             default: _withCtx3(() => [
                               _createVNode4(_unref6(MicVocal), { size: 14 }),
-                              _cache[92] || (_cache[92] = _createElementVNode8(
+                              _cache[94] || (_cache[94] = _createElementVNode8(
                                 "span",
                                 null,
                                 "\u6D4F\u89C8\u70ED\u95E8\u6B4C\u624B\u4E0E\u4E13\u8F91",
@@ -26100,7 +27650,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                   _: 1
                   /* STABLE */
                 }, 8, ["name"])
-              ])) : currentTab.value === "explore" ? (_openBlock9(), _createElementBlock9("section", _hoisted_432, [
+              ])) : currentTab.value === "explore" ? (_openBlock9(), _createElementBlock9("section", _hoisted_442, [
                 _createVNode4(_Transition3, {
                   name: exploreTransitionName.value,
                   mode: "out-in",
@@ -26114,7 +27664,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       key: exploreStageKey.value,
                       class: "am-detail-page"
                     }, [
-                      _createElementVNode8("nav", _hoisted_442, [
+                      _createElementVNode8("nav", _hoisted_452, [
                         _createElementVNode8("button", {
                           type: "button",
                           class: "am-back-pill",
@@ -26136,7 +27686,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           onClick: resetExploreToHome
                         }, " \u6B4C\u624B\u4E0E\u4E13\u8F91 ")) : _createCommentVNode8("v-if", true)
                       ]),
-                      _createElementVNode8("div", _hoisted_452, [
+                      _createElementVNode8("div", _hoisted_46, [
                         displayAlbumDetail.value.album.artworkUrl ? (_openBlock9(), _createElementBlock9(
                           "div",
                           {
@@ -26153,10 +27703,10 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           src: displayAlbumDetail.value.album.artworkUrl,
                           class: "am-editorial-art album",
                           alt: ""
-                        }, null, 8, _hoisted_46)) : (_openBlock9(), _createElementBlock9("div", _hoisted_47, [
+                        }, null, 8, _hoisted_47)) : (_openBlock9(), _createElementBlock9("div", _hoisted_48, [
                           _createVNode4(_unref6(Disc3), { size: 36 })
                         ])),
-                        _createElementVNode8("div", _hoisted_48, [
+                        _createElementVNode8("div", _hoisted_49, [
                           _cache[96] || (_cache[96] = _createElementVNode8(
                             "span",
                             { class: "am-editorial-eyebrow" },
@@ -26166,12 +27716,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           )),
                           _createElementVNode8(
                             "h1",
-                            _hoisted_49,
+                            _hoisted_50,
                             _toDisplayString6(displayAlbumDetail.value.album.title),
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode8("div", _hoisted_50, [
+                          _createElementVNode8("div", _hoisted_51, [
                             displayAlbumDetail.value.album.artistMid ? (_openBlock9(), _createElementBlock9(
                               "button",
                               {
@@ -26188,12 +27738,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               /* TEXT */
                             )) : displayAlbumDetail.value.album.artistName ? (_openBlock9(), _createElementBlock9(
                               "span",
-                              _hoisted_51,
+                              _hoisted_522,
                               _toDisplayString6(displayAlbumDetail.value.album.artistName),
                               1
                               /* TEXT */
                             )) : _createCommentVNode8("v-if", true),
-                            displayAlbumDetail.value.album.releaseDate ? (_openBlock9(), _createElementBlock9("span", _hoisted_522, [
+                            displayAlbumDetail.value.album.releaseDate ? (_openBlock9(), _createElementBlock9("span", _hoisted_532, [
                               displayAlbumDetail.value.album.artistName || displayAlbumDetail.value.album.artistMid ? (_openBlock9(), _createElementBlock9(
                                 _Fragment6,
                                 { key: 0 },
@@ -26237,7 +27787,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             3
                             /* TEXT, CLASS */
                           )) : _createCommentVNode8("v-if", true),
-                          _createElementVNode8("div", _hoisted_532, [
+                          _createElementVNode8("div", _hoisted_542, [
                             _createVNode4(UiButton_default, {
                               variant: "primary",
                               size: "md",
@@ -26268,7 +27818,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         key: 0,
                         "show-cover": false,
                         count: 8
-                      })) : displayAlbumDetail.value.error && !displayAlbumDetail.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_542, [
+                      })) : displayAlbumDetail.value.error && !displayAlbumDetail.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_552, [
                         _createVNode4(_unref6(Disc3), { size: 32 }),
                         _cache[98] || (_cache[98] = _createElementVNode8(
                           "h3",
@@ -26311,7 +27861,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           _: 1
                           /* STABLE */
                         })
-                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_552, [
+                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_56, [
                         (_openBlock9(true), _createElementBlock9(
                           _Fragment6,
                           null,
@@ -26334,7 +27884,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       key: exploreStageKey.value,
                       class: "am-detail-page"
                     }, [
-                      _createElementVNode8("nav", _hoisted_56, [
+                      _createElementVNode8("nav", _hoisted_57, [
                         _createElementVNode8("button", {
                           type: "button",
                           class: "am-back-pill",
@@ -26356,7 +27906,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           onClick: resetExploreToHome
                         }, " \u6B4C\u624B\u4E0E\u4E13\u8F91 ")) : _createCommentVNode8("v-if", true)
                       ]),
-                      _createElementVNode8("div", _hoisted_57, [
+                      _createElementVNode8("div", _hoisted_58, [
                         displayArtistDetail.value.artist.avatarUrl ? (_openBlock9(), _createElementBlock9(
                           "div",
                           {
@@ -26373,10 +27923,10 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           src: displayArtistDetail.value.artist.avatarUrl,
                           class: "am-editorial-art artist",
                           alt: ""
-                        }, null, 8, _hoisted_58)) : (_openBlock9(), _createElementBlock9("div", _hoisted_59, [
+                        }, null, 8, _hoisted_59)) : (_openBlock9(), _createElementBlock9("div", _hoisted_60, [
                           _createVNode4(_unref6(MicVocal), { size: 36 })
                         ])),
-                        _createElementVNode8("div", _hoisted_60, [
+                        _createElementVNode8("div", _hoisted_61, [
                           _cache[100] || (_cache[100] = _createElementVNode8(
                             "span",
                             { class: "am-editorial-eyebrow" },
@@ -26386,13 +27936,13 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           )),
                           _createElementVNode8(
                             "h1",
-                            _hoisted_61,
+                            _hoisted_622,
                             _toDisplayString6(displayArtistDetail.value.artist.name),
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode8("div", _hoisted_622, [
-                            displayArtistDetail.value.loading && !displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("span", _hoisted_632, " \u6B63\u5728\u8BFB\u53D6\u5355\u66F2\u4E0E\u4EE3\u8868\u4E13\u8F91\u2026 ")) : (_openBlock9(), _createElementBlock9(
+                          _createElementVNode8("div", _hoisted_632, [
+                            displayArtistDetail.value.loading && !displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("span", _hoisted_642, " \u6B63\u5728\u8BFB\u53D6\u5355\u66F2\u4E0E\u4EE3\u8868\u4E13\u8F91\u2026 ")) : (_openBlock9(), _createElementBlock9(
                               _Fragment6,
                               { key: 1 },
                               [
@@ -26405,7 +27955,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                 ),
                                 displayArtistDetail.value.artist.albumCount ? (_openBlock9(), _createElementBlock9(
                                   "span",
-                                  _hoisted_642,
+                                  _hoisted_65,
                                   " \xB7 " + _toDisplayString6(displayArtistDetail.value.artist.albumCount) + " \u5F20\u4E13\u8F91 ",
                                   1
                                   /* TEXT */
@@ -26427,7 +27977,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             3
                             /* TEXT, CLASS */
                           )) : _createCommentVNode8("v-if", true),
-                          _createElementVNode8("div", _hoisted_65, [
+                          _createElementVNode8("div", _hoisted_66, [
                             _createVNode4(UiButton_default, {
                               variant: "primary",
                               size: "md",
@@ -26458,7 +28008,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         key: 0,
                         count: 8,
                         "two-col": ""
-                      })) : displayArtistDetail.value.error && !displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_66, [
+                      })) : displayArtistDetail.value.error && !displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_67, [
                         _createVNode4(_unref6(MicVocal), { size: 32 }),
                         _cache[102] || (_cache[102] = _createElementVNode8(
                           "h3",
@@ -26502,7 +28052,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         { key: 2 },
                         [
                           _createCommentVNode8(" Artist Top Songs (2-Column Apple Music Grid) "),
-                          displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_67, [
+                          displayArtistDetail.value.topTracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_68, [
                             _cache[103] || (_cache[103] = _createElementVNode8(
                               "div",
                               { class: "am-section-head" },
@@ -26512,7 +28062,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               -1
                               /* CACHED */
                             )),
-                            _createElementVNode8("div", _hoisted_68, [
+                            _createElementVNode8("div", _hoisted_69, [
                               (_openBlock9(true), _createElementBlock9(
                                 _Fragment6,
                                 null,
@@ -26538,7 +28088,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             ])
                           ])) : _createCommentVNode8("v-if", true),
                           _createCommentVNode8(" Artist Albums Shelf "),
-                          displayArtistDetail.value.albums?.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_69, [
+                          displayArtistDetail.value.albums?.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_70, [
                             _cache[104] || (_cache[104] = _createElementVNode8(
                               "div",
                               { class: "am-section-head" },
@@ -26548,7 +28098,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               -1
                               /* CACHED */
                             )),
-                            _createElementVNode8("div", _hoisted_70, [
+                            _createElementVNode8("div", _hoisted_71, [
                               (_openBlock9(true), _createElementBlock9(
                                 _Fragment6,
                                 null,
@@ -26584,7 +28134,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       class: "am-explore-home"
                     }, [
                       _createCommentVNode8(" Unified Apple Music Spotlight Search Capsule "),
-                      _createElementVNode8("div", _hoisted_71, [
+                      _createElementVNode8("div", _hoisted_722, [
                         _createElementVNode8(
                           "form",
                           {
@@ -26623,18 +28173,18 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               type: "submit",
                               class: "am-spotlight-submit",
                               disabled: busy.value || !searchQuery.value.trim()
-                            }, " \u641C\u7D22 ", 8, _hoisted_722)
+                            }, " \u641C\u7D22 ", 8, _hoisted_732)
                           ],
                           32
                           /* NEED_HYDRATION */
                         )
                       ]),
                       _createCommentVNode8(" Search Results Stage "),
-                      _unref6(state).searchResults ? (_openBlock9(), _createElementBlock9("div", _hoisted_732, [
-                        _createElementVNode8("div", _hoisted_742, [
+                      _unref6(state).searchResults ? (_openBlock9(), _createElementBlock9("div", _hoisted_742, [
+                        _createElementVNode8("div", _hoisted_75, [
                           _createElementVNode8(
                             "span",
-                            _hoisted_75,
+                            _hoisted_76,
                             " \u300C" + _toDisplayString6(_unref6(state).searchResults.keyword) + "\u300D\u7684\u641C\u7D22\u7ED3\u679C ",
                             1
                             /* TEXT */
@@ -26645,7 +28195,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             onClick: resetExploreToHome
                           }, " \u8FD4\u56DE\u70ED\u95E8\u6B4C\u624B ")
                         ]),
-                        _unref6(state).searchResults.artists.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_76, [
+                        _unref6(state).searchResults.artists.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_77, [
                           _cache[105] || (_cache[105] = _createElementVNode8(
                             "div",
                             { class: "am-section-head" },
@@ -26655,7 +28205,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             -1
                             /* CACHED */
                           )),
-                          _createElementVNode8("div", _hoisted_77, [
+                          _createElementVNode8("div", _hoisted_78, [
                             (_openBlock9(true), _createElementBlock9(
                               _Fragment6,
                               null,
@@ -26674,29 +28224,29 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                     src: ar.avatarUrl || buildSingerCover(ar.mid),
                                     alt: ar.name,
                                     loading: "lazy"
-                                  }, null, 8, _hoisted_79),
+                                  }, null, 8, _hoisted_80),
                                   _createElementVNode8(
                                     "span",
-                                    _hoisted_80,
+                                    _hoisted_81,
                                     _toDisplayString6(ar.name),
                                     1
                                     /* TEXT */
                                   ),
                                   ar.songCount ? (_openBlock9(), _createElementBlock9(
                                     "span",
-                                    _hoisted_81,
+                                    _hoisted_822,
                                     _toDisplayString6(ar.songCount) + " \u9996\u5355\u66F2",
                                     1
                                     /* TEXT */
                                   )) : _createCommentVNode8("v-if", true)
-                                ], 8, _hoisted_78);
+                                ], 8, _hoisted_79);
                               }),
                               128
                               /* KEYED_FRAGMENT */
                             ))
                           ])
                         ])) : _createCommentVNode8("v-if", true),
-                        _unref6(state).searchResults.albums.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_822, [
+                        _unref6(state).searchResults.albums.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_832, [
                           _cache[106] || (_cache[106] = _createElementVNode8(
                             "div",
                             { class: "am-section-head" },
@@ -26706,7 +28256,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             -1
                             /* CACHED */
                           )),
-                          _createElementVNode8("div", _hoisted_832, [
+                          _createElementVNode8("div", _hoisted_84, [
                             (_openBlock9(true), _createElementBlock9(
                               _Fragment6,
                               null,
@@ -26732,7 +28282,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             ))
                           ])
                         ])) : _createCommentVNode8("v-if", true),
-                        !_unref6(state).searchResults.artists.length && !_unref6(state).searchResults.albums.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_84, [
+                        !_unref6(state).searchResults.artists.length && !_unref6(state).searchResults.albums.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_85, [
                           _createVNode4(_unref6(Search), { size: 32 }),
                           _cache[107] || (_cache[107] = _createElementVNode8(
                             "h3",
@@ -26755,17 +28305,17 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         [
                           _createCommentVNode8(" Default Discovery Stage: Now Playing Context Card + Popular Artists Gallery "),
                           _createCommentVNode8(" Live Now Playing Context Spotlight Card "),
-                          _unref6(state).currentPlaying ? (_openBlock9(), _createElementBlock9("div", _hoisted_85, [
-                            _createElementVNode8("div", _hoisted_86, [
+                          _unref6(state).currentPlaying ? (_openBlock9(), _createElementBlock9("div", _hoisted_86, [
+                            _createElementVNode8("div", _hoisted_87, [
                               _unref6(state).currentPlaying.artworkUrl ? (_openBlock9(), _createElementBlock9("img", {
                                 key: 0,
                                 src: _unref6(state).currentPlaying.artworkUrl,
                                 class: "am-nowplaying-art",
                                 alt: ""
-                              }, null, 8, _hoisted_87)) : (_openBlock9(), _createElementBlock9("div", _hoisted_88, [
+                              }, null, 8, _hoisted_88)) : (_openBlock9(), _createElementBlock9("div", _hoisted_89, [
                                 _createVNode4(_unref6(Disc3), { size: 22 })
                               ])),
-                              _createElementVNode8("div", _hoisted_89, [
+                              _createElementVNode8("div", _hoisted_90, [
                                 _cache[109] || (_cache[109] = _createElementVNode8(
                                   "div",
                                   { class: "am-nowplaying-eyebrow" },
@@ -26783,12 +28333,12 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                 )),
                                 _createElementVNode8(
                                   "div",
-                                  _hoisted_90,
+                                  _hoisted_91,
                                   _toDisplayString6(_unref6(state).currentPlaying.title),
                                   1
                                   /* TEXT */
                                 ),
-                                _createElementVNode8("div", _hoisted_91, [
+                                _createElementVNode8("div", _hoisted_922, [
                                   _createTextVNode(
                                     _toDisplayString6(_unref6(state).currentPlaying.artistName || "\u672A\u77E5\u6B4C\u624B") + " ",
                                     1
@@ -26810,7 +28360,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                 ])
                               ])
                             ]),
-                            _createElementVNode8("div", _hoisted_922, [
+                            _createElementVNode8("div", _hoisted_932, [
                               _unref6(state).currentPlaying.artistMid || _unref6(state).currentPlaying.artistName ? (_openBlock9(), _createBlock5(UiButton_default, {
                                 key: 0,
                                 variant: "secondary",
@@ -26879,7 +28429,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                 -1
                                 /* CACHED */
                               )),
-                              _createElementVNode8("div", _hoisted_932, [
+                              _createElementVNode8("div", _hoisted_94, [
                                 (_openBlock9(), _createElementBlock9(
                                   _Fragment6,
                                   null,
@@ -26898,22 +28448,22 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                         src: buildSingerCover(ar.mid),
                                         alt: ar.name,
                                         loading: "lazy"
-                                      }, null, 8, _hoisted_95),
+                                      }, null, 8, _hoisted_96),
                                       _createElementVNode8(
                                         "span",
-                                        _hoisted_96,
+                                        _hoisted_97,
                                         _toDisplayString6(ar.name),
                                         1
                                         /* TEXT */
                                       ),
                                       _createElementVNode8(
                                         "span",
-                                        _hoisted_97,
+                                        _hoisted_98,
                                         _toDisplayString6(ar.tag),
                                         1
                                         /* TEXT */
                                       )
-                                    ], 8, _hoisted_94);
+                                    ], 8, _hoisted_95);
                                   }),
                                   64
                                   /* STABLE_FRAGMENT */
@@ -26932,7 +28482,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                   _: 1
                   /* STABLE */
                 }, 8, ["name"])
-              ])) : currentTab.value === "report" ? (_openBlock9(), _createElementBlock9("section", _hoisted_98, [
+              ])) : currentTab.value === "report" ? (_openBlock9(), _createElementBlock9("section", _hoisted_99, [
                 _createVNode4(_Transition3, {
                   name: reportTransitionName.value,
                   mode: "out-in",
@@ -26946,7 +28496,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       key: `profile:${activeProfileView.value.cardId}`,
                       class: "am-detail-page"
                     }, [
-                      _createElementVNode8("nav", _hoisted_99, [
+                      _createElementVNode8("nav", _hoisted_100, [
                         _createElementVNode8("button", {
                           type: "button",
                           class: "am-back-pill",
@@ -26962,7 +28512,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           ))
                         ])
                       ]),
-                      _createElementVNode8("div", _hoisted_100, [
+                      _createElementVNode8("div", _hoisted_101, [
                         activeProfileView.value.coverUrl ? (_openBlock9(), _createElementBlock9(
                           "div",
                           {
@@ -26979,10 +28529,10 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           src: activeProfileView.value.coverUrl,
                           class: "am-editorial-art album",
                           alt: ""
-                        }, null, 8, _hoisted_101)) : (_openBlock9(), _createElementBlock9("div", _hoisted_1022, [
+                        }, null, 8, _hoisted_1022)) : (_openBlock9(), _createElementBlock9("div", _hoisted_103, [
                           _createVNode4(_unref6(Sparkles), { size: 36 })
                         ])),
-                        _createElementVNode8("div", _hoisted_103, [
+                        _createElementVNode8("div", _hoisted_104, [
                           _cache[115] || (_cache[115] = _createElementVNode8(
                             "span",
                             { class: "am-editorial-eyebrow" },
@@ -26992,15 +28542,15 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           )),
                           _createElementVNode8(
                             "h1",
-                            _hoisted_104,
+                            _hoisted_105,
                             _toDisplayString6(activeProfileView.value.title),
                             1
                             /* TEXT */
                           ),
-                          _createElementVNode8("div", _hoisted_105, [
+                          _createElementVNode8("div", _hoisted_106, [
                             activeProfileView.value.subtitle ? (_openBlock9(), _createElementBlock9(
                               "span",
-                              _hoisted_106,
+                              _hoisted_107,
                               _toDisplayString6(activeProfileView.value.subtitle),
                               1
                               /* TEXT */
@@ -27022,7 +28572,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               )
                             ])
                           ]),
-                          _createElementVNode8("div", _hoisted_107, [
+                          _createElementVNode8("div", _hoisted_108, [
                             _createVNode4(UiButton_default, {
                               variant: "primary",
                               size: "md",
@@ -27052,7 +28602,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       activeProfileView.value.loading && !activeProfileView.value.tracks.length ? (_openBlock9(), _createBlock5(TrackListSkeleton_default, {
                         key: 0,
                         count: 8
-                      })) : activeProfileView.value.error && !activeProfileView.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_108, [
+                      })) : activeProfileView.value.error && !activeProfileView.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_109, [
                         _createVNode4(_unref6(Sparkles), { size: 32 }),
                         _cache[117] || (_cache[117] = _createElementVNode8(
                           "h3",
@@ -27087,7 +28637,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           _: 1
                           /* STABLE */
                         })
-                      ])) : activeProfileView.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_109, [
+                      ])) : activeProfileView.value.tracks.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_110, [
                         (_openBlock9(true), _createElementBlock9(
                           _Fragment6,
                           null,
@@ -27105,11 +28655,11 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           128
                           /* KEYED_FRAGMENT */
                         ))
-                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_110, " \u8BE5\u542C\u6B4C\u6863\u6848\u6682\u672A\u6536\u5F55\u53EF\u5C55\u793A\u7684\u66F2\u76EE "))
-                    ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_111, [
+                      ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_111, " \u8BE5\u542C\u6B4C\u6863\u6848\u6682\u672A\u6536\u5F55\u53EF\u5C55\u793A\u7684\u66F2\u76EE "))
+                    ])) : (_openBlock9(), _createElementBlock9("div", _hoisted_1122, [
                       _createCommentVNode8(" Live Scrobble Sync Strip "),
-                      _createElementVNode8("div", _hoisted_1122, [
-                        _createElementVNode8("div", _hoisted_113, [
+                      _createElementVNode8("div", _hoisted_113, [
+                        _createElementVNode8("div", _hoisted_114, [
                           _createElementVNode8(
                             "span",
                             {
@@ -27119,8 +28669,8 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             2
                             /* CLASS */
                           ),
-                          _createElementVNode8("div", _hoisted_114, [
-                            _createElementVNode8("div", _hoisted_115, [
+                          _createElementVNode8("div", _hoisted_115, [
+                            _createElementVNode8("div", _hoisted_116, [
                               _createElementVNode8(
                                 "span",
                                 null,
@@ -27128,7 +28678,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                 1
                                 /* TEXT */
                               ),
-                              autoSyncActive.value ? (_openBlock9(), _createElementBlock9("span", _hoisted_116, [..._cache[118] || (_cache[118] = [
+                              autoSyncActive.value ? (_openBlock9(), _createElementBlock9("span", _hoisted_117, [..._cache[118] || (_cache[118] = [
                                 _createElementVNode8(
                                   "span",
                                   { class: "am-sync-chip-dot" },
@@ -27145,7 +28695,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                 )
                               ])])) : _createCommentVNode8("v-if", true)
                             ]),
-                            _createElementVNode8("div", _hoisted_117, [
+                            _createElementVNode8("div", _hoisted_118, [
                               _unref6(state).scrobbleStatus?.lastError ? (_openBlock9(), _createElementBlock9(
                                 _Fragment6,
                                 { key: 0 },
@@ -27195,7 +28745,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             ])
                           ])
                         ]),
-                        _createElementVNode8("div", _hoisted_118, [
+                        _createElementVNode8("div", _hoisted_119, [
                           _createVNode4(UiSwitch_default, {
                             "model-value": _unref6(state).settings?.syncListeningHistory ?? true,
                             onChange: _cache[44] || (_cache[44] = (v) => toggleSetting({ syncListeningHistory: v }))
@@ -27224,24 +28774,47 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         ])
                       ]),
                       _createCommentVNode8(" Not Signed In Empty State "),
-                      !_unref6(state).signedIn ? (_openBlock9(), _createElementBlock9("div", _hoisted_119, [
-                        _createElementVNode8("div", _hoisted_120, [
-                          _createVNode4(_unref6(ChartColumn), { size: 24 })
-                        ]),
-                        _cache[120] || (_cache[120] = _createElementVNode8(
-                          "div",
-                          { class: "am-empty-title" },
-                          "\u767B\u5F55 QQ\u97F3\u4E50\u67E5\u770B\u542C\u6B4C\u62A5\u544A\u4E0E\u65F6\u957F",
-                          -1
-                          /* CACHED */
-                        )),
-                        _cache[121] || (_cache[121] = _createElementVNode8(
-                          "div",
-                          { class: "am-empty-desc" },
-                          " \u8BF7\u4ECE\u6F9C\u97F3\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u767B\u5F55 QQ\u97F3\u4E50\u8D26\u53F7\uFF0C\u5373\u53EF\u5B9E\u65F6\u540C\u6B65\u542C\u6B4C\u65F6\u957F\u3001\u6D4F\u89C8\u97F3\u529B\u503C\u4E0E\u4E13\u5C5E\u542C\u6B4C\u62A5\u544A\u3002 ",
-                          -1
-                          /* CACHED */
-                        ))
+                      !_unref6(state).signedIn ? (_openBlock9(), _createElementBlock9("div", _hoisted_120, [
+                        _createVNode4(_unref6(ChartColumn), { size: 34 }),
+                        _createElementVNode8(
+                          "h3",
+                          null,
+                          _toDisplayString6(_unref6(state).authExpired ? `QQ\u97F3\u4E50\u8D26\u53F7${_unref6(state).authExpiredAccountName ? `\u300C${_unref6(state).authExpiredAccountName}\u300D` : ""}\u767B\u5F55\u5DF2\u8FC7\u671F` : "\u767B\u5F55 QQ\u97F3\u4E50\u67E5\u770B\u542C\u6B4C\u62A5\u544A\u4E0E\u65F6\u957F"),
+                          1
+                          /* TEXT */
+                        ),
+                        _createElementVNode8(
+                          "p",
+                          null,
+                          _toDisplayString6(_unref6(state).authExpired ? "\u81EA\u52A8\u7EED\u671F\u4EE4\u724C\u5DF2\u8FC7\u671F\uFF0C\u91CD\u65B0\u767B\u5F55\u540E\u5373\u53EF\u7EE7\u7EED\u5B9E\u65F6\u540C\u6B65\u542C\u6B4C\u65F6\u957F\u3001\u97F3\u529B\u503C\u4E0E\u4E13\u5C5E\u542C\u6B4C\u62A5\u544A\u3002" : "\u8BF7\u4ECE\u6F9C\u97F3\u53F3\u4E0A\u89D2\u8D26\u53F7\u83DC\u5355\u767B\u5F55 QQ\u97F3\u4E50\u8D26\u53F7\uFF0C\u5373\u53EF\u5B9E\u65F6\u540C\u6B65\u542C\u6B4C\u65F6\u957F\u3001\u6D4F\u89C8\u97F3\u529B\u503C\u4E0E\u4E13\u5C5E\u542C\u6B4C\u62A5\u544A\u3002"),
+                          1
+                          /* TEXT */
+                        ),
+                        _unref6(state).authExpired ? (_openBlock9(), _createBlock5(UiButton_default, {
+                          key: 0,
+                          variant: "primary",
+                          size: "md",
+                          pill: "",
+                          loading: reloginBusy.value,
+                          style: { "margin-top": "6px" },
+                          onClick: handleOpenRelogin
+                        }, {
+                          default: _withCtx3(() => [
+                            !reloginBusy.value ? (_openBlock9(), _createBlock5(_unref6(RefreshCw), {
+                              key: 0,
+                              size: 14
+                            })) : _createCommentVNode8("v-if", true),
+                            _cache[120] || (_cache[120] = _createElementVNode8(
+                              "span",
+                              null,
+                              "\u7ACB\u5373\u91CD\u65B0\u767B\u5F55",
+                              -1
+                              /* CACHED */
+                            ))
+                          ]),
+                          _: 1
+                          /* STABLE */
+                        }, 8, ["loading"])) : _createCommentVNode8("v-if", true)
                       ])) : (_openBlock9(), _createElementBlock9(
                         _Fragment6,
                         { key: 1 },
@@ -27251,7 +28824,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             _createElementVNode8("div", _hoisted_1222, [
                               _createElementVNode8("div", _hoisted_1232, [
                                 _createVNode4(_unref6(Clock3), { size: 15 }),
-                                _cache[122] || (_cache[122] = _createElementVNode8(
+                                _cache[121] || (_cache[121] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u4ECA\u65E5\u6709\u6548\u542C\u6B4C",
@@ -27330,7 +28903,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             _createElementVNode8("div", _hoisted_126, [
                               _createElementVNode8("div", _hoisted_127, [
                                 _createVNode4(_unref6(Activity), { size: 15 }),
-                                _cache[123] || (_cache[123] = _createElementVNode8(
+                                _cache[122] || (_cache[122] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u97F3\u529B\u503C\u4E0E\u6D3B\u8DC3\u5EA6",
@@ -27410,7 +28983,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                             _createElementVNode8("div", _hoisted_130, [
                               _createElementVNode8("div", _hoisted_131, [
                                 _createVNode4(_unref6(Sparkles), { size: 15 }),
-                                _cache[124] || (_cache[124] = _createElementVNode8(
+                                _cache[123] || (_cache[123] = _createElementVNode8(
                                   "span",
                                   null,
                                   "\u542C\u6B4C\u62A5\u544A\u753B\u50CF",
@@ -27552,7 +29125,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                           ])) : _createCommentVNode8("v-if", true),
                           _createCommentVNode8(" Official Expandable Listening Archive Cards "),
                           _unref6(state).listeningReport?.profileCards?.length ? (_openBlock9(), _createElementBlock9("div", _hoisted_1432, [
-                            _cache[125] || (_cache[125] = _createElementVNode8(
+                            _cache[124] || (_cache[124] = _createElementVNode8(
                               "div",
                               { class: "am-section-head" },
                               [
@@ -27630,7 +29203,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                     size: 13,
                                     fill: "currentColor"
                                   }),
-                                  _cache[126] || (_cache[126] = _createElementVNode8(
+                                  _cache[125] || (_cache[125] = _createElementVNode8(
                                     "span",
                                     null,
                                     "\u64AD\u653E\u5168\u90E8",
@@ -27680,7 +29253,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               ])) : (_openBlock9(), _createElementBlock9("section", _hoisted_155, [
                 _createElementVNode8("div", _hoisted_156, [
                   _createElementVNode8("div", _hoisted_157, [
-                    _cache[127] || (_cache[127] = _createElementVNode8(
+                    _cache[126] || (_cache[126] = _createElementVNode8(
                       "div",
                       null,
                       [
@@ -27696,7 +29269,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                     }, null, 8, ["model-value"])
                   ]),
                   _createElementVNode8("div", _hoisted_158, [
-                    _cache[128] || (_cache[128] = _createElementVNode8(
+                    _cache[127] || (_cache[127] = _createElementVNode8(
                       "div",
                       null,
                       [
@@ -27712,7 +29285,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                     }, null, 8, ["model-value"])
                   ]),
                   _createElementVNode8("div", _hoisted_159, [
-                    _cache[129] || (_cache[129] = _createElementVNode8(
+                    _cache[128] || (_cache[128] = _createElementVNode8(
                       "div",
                       null,
                       [
@@ -27728,7 +29301,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                     }, null, 8, ["model-value"])
                   ]),
                   _createElementVNode8("div", _hoisted_160, [
-                    _cache[130] || (_cache[130] = _createElementVNode8(
+                    _cache[129] || (_cache[129] = _createElementVNode8(
                       "div",
                       null,
                       [
@@ -27744,7 +29317,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                     }, null, 8, ["model-value"])
                   ]),
                   _createElementVNode8("div", _hoisted_161, [
-                    _cache[131] || (_cache[131] = _createElementVNode8(
+                    _cache[130] || (_cache[130] = _createElementVNode8(
                       "div",
                       null,
                       [
@@ -27760,7 +29333,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                     }, null, 8, ["model-value"])
                   ]),
                   _createElementVNode8("div", _hoisted_1622, [
-                    _cache[132] || (_cache[132] = _createElementVNode8(
+                    _cache[131] || (_cache[131] = _createElementVNode8(
                       "div",
                       null,
                       [
@@ -27776,7 +29349,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                     }, null, 8, ["model-value"])
                   ])
                 ]),
-                _cache[133] || (_cache[133] = _createElementVNode8(
+                _cache[132] || (_cache[132] = _createElementVNode8(
                   "div",
                   { class: "am-hub-disclaimer" },
                   [
@@ -27812,7 +29385,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               size: "md",
               onClick: _cache[59] || (_cache[59] = ($event) => showSyncLikesModal.value = false)
             }, {
-              default: _withCtx3(() => [..._cache[135] || (_cache[135] = [
+              default: _withCtx3(() => [..._cache[134] || (_cache[134] = [
                 _createTextVNode(
                   "\u53D6\u6D88",
                   -1
@@ -27828,7 +29401,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               loading: syncingLikes.value,
               onClick: handleConfirmSyncLikes
             }, {
-              default: _withCtx3(() => [..._cache[136] || (_cache[136] = [
+              default: _withCtx3(() => [..._cache[135] || (_cache[135] = [
                 _createTextVNode(
                   " \u7ACB\u5373\u540C\u6B65 ",
                   -1
@@ -27841,7 +29414,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
           ]),
           default: _withCtx3(() => [
             _createElementVNode8("label", _hoisted_163, [
-              _cache[134] || (_cache[134] = _createElementVNode8(
+              _cache[133] || (_cache[133] = _createElementVNode8(
                 "div",
                 null,
                 [
@@ -27874,7 +29447,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               size: "md",
               onClick: _cache[64] || (_cache[64] = ($event) => showPushModal.value = false)
             }, {
-              default: _withCtx3(() => [..._cache[140] || (_cache[140] = [
+              default: _withCtx3(() => [..._cache[139] || (_cache[139] = [
                 _createTextVNode(
                   "\u53D6\u6D88",
                   -1
@@ -27891,7 +29464,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               disabled: !selectedLocalId.value,
               onClick: handleConfirmPushToQq
             }, {
-              default: _withCtx3(() => [..._cache[141] || (_cache[141] = [
+              default: _withCtx3(() => [..._cache[140] || (_cache[140] = [
                 _createTextVNode(
                   " \u5F00\u59CB\u63A8\u9001 ",
                   -1
@@ -27906,7 +29479,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
             _createElementVNode8("div", _hoisted_164, [
               _createCommentVNode8(" Left Column: Pick Source Ceru Playlist "),
               _createElementVNode8("div", _hoisted_165, [
-                _cache[137] || (_cache[137] = _createElementVNode8(
+                _cache[136] || (_cache[136] = _createElementVNode8(
                   "div",
                   { class: "am-push-col-title" },
                   "1. \u9009\u62E9\u6F9C\u97F3\u6B4C\u5355",
@@ -27973,7 +29546,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               ]),
               _createCommentVNode8(" Right Column: Pick Target QQ Owned Playlist "),
               _createElementVNode8("div", _hoisted_173, [
-                _cache[139] || (_cache[139] = _createElementVNode8(
+                _cache[138] || (_cache[138] = _createElementVNode8(
                   "div",
                   { class: "am-push-col-title" },
                   "2. \u9009\u62E9\u76EE\u6807 QQ\u97F3\u4E50\u6B4C\u5355",
@@ -27989,7 +29562,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       onClick: _cache[62] || (_cache[62] = ($event) => selectedQqTarget.value = "__new__")
                     },
                     [
-                      _cache[138] || (_cache[138] = _createElementVNode8(
+                      _cache[137] || (_cache[137] = _createElementVNode8(
                         "div",
                         { class: "am-pick-main" },
                         [
@@ -28081,7 +29654,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               size: "md",
               onClick: _cache[67] || (_cache[67] = ($event) => showCreateModal.value = false)
             }, {
-              default: _withCtx3(() => [..._cache[142] || (_cache[142] = [
+              default: _withCtx3(() => [..._cache[141] || (_cache[141] = [
                 _createTextVNode(
                   "\u53D6\u6D88",
                   -1
@@ -28098,7 +29671,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               disabled: !standaloneQqPlaylistName.value.trim(),
               onClick: handleConfirmCreatePlaylist
             }, {
-              default: _withCtx3(() => [..._cache[143] || (_cache[143] = [
+              default: _withCtx3(() => [..._cache[142] || (_cache[142] = [
                 _createTextVNode(
                   " \u521B\u5EFA ",
                   -1
@@ -28153,7 +29726,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               size: "md",
               onClick: _cache[69] || (_cache[69] = ($event) => pendingDeletePlaylist.value = null)
             }, {
-              default: _withCtx3(() => [..._cache[144] || (_cache[144] = [
+              default: _withCtx3(() => [..._cache[143] || (_cache[143] = [
                 _createTextVNode(
                   "\u53D6\u6D88",
                   -1
@@ -28169,7 +29742,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
               loading: busy.value,
               onClick: handleConfirmDeletePlaylist
             }, {
-              default: _withCtx3(() => [..._cache[145] || (_cache[145] = [
+              default: _withCtx3(() => [..._cache[144] || (_cache[144] = [
                 _createTextVNode(
                   " \u786E\u8BA4\u5220\u9664 ",
                   -1
@@ -28196,9 +29769,9 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     };
   }
 });
-__ceru_component9.__scopeId = "data-v-a42cc47fa407";
+__ceru_component9.__scopeId = "data-v-63c4fde70101";
 var MusicHubDrawer_default = __ceru_component9;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-hub-sticky[data-v-a42cc47fa407] {\n  position: sticky;\n  top: 0;\n  z-index: 20;\n  background: var(--am-header-glass);\n  backdrop-filter: blur(22px) saturate(180%);\n  -webkit-backdrop-filter: blur(22px) saturate(180%);\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-hub-sticky-inner[data-v-a42cc47fa407] {\n  width: 100%;\n  padding: 13px 2rem;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n}\n@media (max-width: 780px) {\n  .am-hub-sticky-inner[data-v-a42cc47fa407] {\n    padding: 12px 18px;\n  }\n}\n.am-profile-chip[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n}\n.am-profile-avatar[data-v-a42cc47fa407] {\n  width: 40px;\n  height: 40px;\n  border-radius: 50%;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);\n}\n.am-profile-avatar.fallback[data-v-a42cc47fa407] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-profile-meta[data-v-a42cc47fa407] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-profile-name-row[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n}\n.am-profile-name[data-v-a42cc47fa407] {\n  font-size: 14.5px;\n  font-weight: 670;\n  letter-spacing: -0.01em;\n  color: var(--am-fg);\n}\n.am-profile-sub[data-v-a42cc47fa407] {\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  margin-top: 1px;\n}\n.am-hub-nav-right[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-live-radio-pill[data-v-a42cc47fa407] {\n  height: 30px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid var(--am-danger-soft);\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: transform 140ms var(--am-spring);\n}\n.am-live-radio-pill[data-v-a42cc47fa407]:hover {\n  transform: scale(1.02);\n}\n.am-toast-bar[data-v-a42cc47fa407] {\n  margin-top: 14px;\n  padding: 10px 14px;\n  border-radius: 10px;\n  font-size: 12.5px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n.am-toast-bar.ok[data-v-a42cc47fa407] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-toast-bar.err[data-v-a42cc47fa407] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-toast-close[data-v-a42cc47fa407] {\n  border: 0;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n  padding: 2px;\n  display: flex;\n}\n.am-tab-body[data-v-a42cc47fa407] {\n  padding-top: 18px;\n}\n.am-library-toolbar[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  margin-bottom: 20px;\n  flex-wrap: wrap;\n}\n.am-filter-pills[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n.am-pill[data-v-a42cc47fa407] {\n  height: 30px;\n  padding: 0 13px;\n  border-radius: 999px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  cursor: pointer;\n  transition: background-color 160ms var(--am-spring), color 160ms ease;\n}\n.am-pill[data-v-a42cc47fa407]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-pill.active[data-v-a42cc47fa407] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n  font-weight: 630;\n}\n.am-library-actions[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-empty-box[data-v-a42cc47fa407] {\n  margin-top: 28px;\n  padding: 52px 24px;\n  border-radius: 18px;\n  border: 1px dashed var(--am-border-strong);\n  background: var(--am-surface);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  gap: 10px;\n  color: var(--am-fg-secondary);\n}\n.am-empty-box h3[data-v-a42cc47fa407] {\n  margin: 4px 0 0;\n  font-size: 16.5px;\n  font-weight: 670;\n  color: var(--am-fg);\n}\n.am-empty-box p[data-v-a42cc47fa407] {\n  margin: 0;\n  max-width: 460px;\n  font-size: 13px;\n  line-height: 1.55;\n}\n.am-spotlight-header[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  margin-bottom: 18px;\n}\n.am-spotlight-capsule[data-v-a42cc47fa407] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n  max-width: 520px;\n  height: 40px;\n  padding: 0 6px 0 13px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-spotlight-capsule[data-v-a42cc47fa407]:focus-within {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-spotlight-icon[data-v-a42cc47fa407] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-spotlight-input[data-v-a42cc47fa407] {\n  flex: 1;\n  min-width: 0;\n  height: 100%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13.2px;\n  padding: 0 10px;\n  outline: none;\n}\n.am-spotlight-input[data-v-a42cc47fa407]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-spotlight-clear[data-v-a42cc47fa407] {\n  width: 24px;\n  height: 24px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-muted);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  margin-right: 4px;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n.am-spotlight-clear[data-v-a42cc47fa407]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-spotlight-submit[data-v-a42cc47fa407] {\n  height: 28px;\n  padding: 0 12px;\n  border-radius: 8px;\n  border: 0;\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  flex-shrink: 0;\n  transition: opacity 150ms ease, transform 130ms var(--am-spring);\n}\n.am-spotlight-submit[data-v-a42cc47fa407]:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n.am-spotlight-submit[data-v-a42cc47fa407]:not(:disabled):active {\n  transform: scale(0.96);\n}\n.am-search-summary-bar[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n.am-text-btn[data-v-a42cc47fa407] {\n  border: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  cursor: pointer;\n  padding: 4px 6px;\n  border-radius: 6px;\n}\n.am-text-btn[data-v-a42cc47fa407]:hover {\n  background: var(--am-accent-soft);\n}\n.am-nowplaying-card[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 14px 18px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  flex-wrap: wrap;\n}\n.am-nowplaying-left[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 14px;\n  min-width: 0;\n}\n.am-nowplaying-art[data-v-a42cc47fa407] {\n  width: 54px;\n  height: 54px;\n  border-radius: 11px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow);\n}\n.am-nowplaying-art.fallback[data-v-a42cc47fa407] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-nowplaying-meta[data-v-a42cc47fa407] {\n  min-width: 0;\n}\n.am-nowplaying-eyebrow[data-v-a42cc47fa407] {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n  font-weight: 650;\n  color: var(--am-accent);\n}\n.am-nowplaying-title[data-v-a42cc47fa407] {\n  margin-top: 2px;\n  font-size: 15px;\n  font-weight: 680;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-sub[data-v-a42cc47fa407] {\n  margin-top: 1px;\n  font-size: 12.2px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-actions[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-detail-page[data-v-a42cc47fa407] {\n  display: flex;\n  flex-direction: column;\n}\n.am-breadcrumb-bar[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 14px;\n}\n.am-back-pill[data-v-a42cc47fa407] {\n  height: 32px;\n  padding: 0 12px 0 9px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition:\n    background-color 160ms ease,\n    border-color 160ms ease,\n    transform 130ms var(--am-spring);\n}\n.am-back-pill[data-v-a42cc47fa407]:hover {\n  background: var(--am-surface-hover);\n  border-color: var(--am-border-strong);\n}\n.am-back-pill[data-v-a42cc47fa407]:active {\n  transform: scale(0.97);\n}\n.am-crumb-root[data-v-a42cc47fa407] {\n  height: 32px;\n  padding: 0 10px;\n  border-radius: 999px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.2px;\n  cursor: pointer;\n}\n.am-crumb-root[data-v-a42cc47fa407]:hover {\n  color: var(--am-fg);\n  background: var(--am-surface-hover);\n}\n.am-editorial-hero[data-v-a42cc47fa407] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 28px;\n  padding: 22px 24px;\n  border-radius: 20px;\n  overflow: hidden;\n  background: var(--am-surface);\n  border: 1px solid var(--am-hairline);\n}\n.am-editorial-glow[data-v-a42cc47fa407] {\n  position: absolute;\n  inset: -30%;\n  background-size: cover;\n  background-position: center;\n  filter: blur(56px) saturate(170%);\n  opacity: 0.18;\n  pointer-events: none;\n  z-index: 0;\n}\n@media (max-width: 640px) {\n  .am-editorial-hero[data-v-a42cc47fa407] {\n    flex-direction: column;\n    align-items: flex-start;\n    gap: 18px;\n  }\n}\n.am-editorial-art[data-v-a42cc47fa407] {\n  position: relative;\n  z-index: 1;\n  width: 152px;\n  height: 152px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-editorial-art.artist[data-v-a42cc47fa407] {\n  border-radius: 50%;\n}\n.am-editorial-art.album[data-v-a42cc47fa407] {\n  border-radius: 16px;\n}\n.am-editorial-copy[data-v-a42cc47fa407] {\n  position: relative;\n  z-index: 1;\n  flex: 1;\n  min-width: 0;\n}\n.am-editorial-eyebrow[data-v-a42cc47fa407] {\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  color: var(--am-accent);\n}\n.am-editorial-title[data-v-a42cc47fa407] {\n  margin: 5px 0 7px;\n  font-size: 30px;\n  font-weight: 780;\n  letter-spacing: -0.028em;\n  color: var(--am-fg);\n  line-height: 1.18;\n}\n.am-editorial-meta[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 4px;\n  font-size: 13px;\n  font-weight: 520;\n  color: var(--am-fg-secondary);\n}\n.am-author-link[data-v-a42cc47fa407] {\n  border: 0;\n  padding: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-weight: 620;\n  cursor: pointer;\n}\n.am-author-link[data-v-a42cc47fa407]:hover {\n  text-decoration: underline;\n}\n.am-editorial-bio[data-v-a42cc47fa407] {\n  margin: 10px 0 0;\n  max-width: 780px;\n  font-size: 12.6px;\n  line-height: 1.58;\n  color: var(--am-fg-secondary);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  cursor: pointer;\n}\n.am-editorial-bio.expanded[data-v-a42cc47fa407] {\n  display: block;\n  -webkit-line-clamp: unset;\n}\n.am-editorial-actions[data-v-a42cc47fa407] {\n  margin-top: 16px;\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.am-album-tracklist[data-v-a42cc47fa407] {\n  margin-top: 20px;\n  display: flex;\n  flex-direction: column;\n}\n.am-artist-grid[data-v-a42cc47fa407] {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));\n  gap: 20px 16px;\n}\n.am-artist-circle-card[data-v-a42cc47fa407] {\n  border: 0;\n  background: transparent;\n  padding: 10px 8px;\n  border-radius: 16px;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  cursor: pointer;\n  color: var(--am-fg);\n  font: inherit;\n  transition: background-color 180ms var(--am-spring), transform 200ms var(--am-spring);\n}\n.am-artist-circle-card[data-v-a42cc47fa407]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-2px);\n}\n.am-artist-circle-card img[data-v-a42cc47fa407] {\n  width: 102px;\n  height: 102px;\n  border-radius: 50%;\n  object-fit: cover;\n  box-shadow: var(--am-cover-shadow);\n  margin-bottom: 10px;\n  transition: transform 240ms var(--am-spring);\n}\n.am-artist-circle-card:hover img[data-v-a42cc47fa407] {\n  transform: scale(1.045);\n}\n.am-artist-cname[data-v-a42cc47fa407] {\n  font-size: 13.5px;\n  font-weight: 620;\n}\n.am-artist-csub[data-v-a42cc47fa407] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n}\n.am-settings-panel[data-v-a42cc47fa407] {\n  max-width: 780px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  padding: 4px 20px;\n}\n.am-setting-row[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 16px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-setting-row.last[data-v-a42cc47fa407] {\n  border-bottom: 0;\n}\n.am-setting-title[data-v-a42cc47fa407] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-setting-desc[data-v-a42cc47fa407] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-hub-disclaimer[data-v-a42cc47fa407] {\n  max-width: 780px;\n  margin-top: 14px;\n  padding: 14px 18px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n}\n.am-hub-disclaimer-title[data-v-a42cc47fa407] {\n  font-size: 12.5px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 5px;\n}\n.am-hub-disclaimer-intro[data-v-a42cc47fa407] {\n  margin: 0;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-hub-disclaimer-list[data-v-a42cc47fa407] {\n  margin: 6px 0 0;\n  padding-left: 16px;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-hub-disclaimer-list li + li[data-v-a42cc47fa407] {\n  margin-top: 2px;\n}\n.am-modal-option-row[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 12px 14px;\n  border-radius: 12px;\n  background: var(--am-muted-surface);\n  cursor: pointer;\n}\n.am-push-studio[data-v-a42cc47fa407] {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);\n  gap: 12px;\n  align-items: stretch;\n}\n@media (max-width: 580px) {\n  .am-push-studio[data-v-a42cc47fa407] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-push-arrow[data-v-a42cc47fa407] {\n    display: none;\n  }\n}\n.am-push-col[data-v-a42cc47fa407] {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.am-push-col-title[data-v-a42cc47fa407] {\n  font-size: 12px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 8px;\n}\n.am-push-arrow[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n  padding-top: 24px;\n}\n.am-pick-list[data-v-a42cc47fa407] {\n  height: 220px;\n  overflow-y: auto;\n  border-radius: 11px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  padding: 4px;\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n.am-pick-item[data-v-a42cc47fa407] {\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  padding: 8px 10px;\n  border-radius: 8px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n.am-pick-item[data-v-a42cc47fa407]:hover {\n  background: var(--am-surface-hover);\n}\n.am-pick-item.selected[data-v-a42cc47fa407] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-pick-main[data-v-a42cc47fa407] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-pick-name[data-v-a42cc47fa407] {\n  font-size: 12.5px;\n  font-weight: 580;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-pick-sub[data-v-a42cc47fa407] {\n  font-size: 11px;\n  opacity: 0.75;\n  margin-top: 1px;\n}\n.am-pick-check[data-v-a42cc47fa407] {\n  flex-shrink: 0;\n}\n.am-pick-empty[data-v-a42cc47fa407] {\n  padding: 32px 12px;\n  text-align: center;\n  font-size: 12px;\n  color: var(--am-fg-muted);\n}\n.am-scrobble-strip[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 13px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-scrobble-left[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: flex-start;\n  gap: 11px;\n  min-width: 0;\n}\n.am-scrobble-dot[data-v-a42cc47fa407] {\n  width: 9px;\n  height: 9px;\n  border-radius: 999px;\n  margin-top: 5px;\n  flex-shrink: 0;\n  background: var(--am-fg-muted);\n  opacity: 0.45;\n  transition:\n    background-color 180ms ease,\n    box-shadow 180ms ease,\n    opacity 180ms ease;\n}\n.am-scrobble-dot.active[data-v-a42cc47fa407] {\n  background: var(--am-accent);\n  opacity: 1;\n  box-shadow: 0 0 0 4px var(--am-accent-soft);\n}\n.am-scrobble-copy[data-v-a42cc47fa407] {\n  min-width: 0;\n}\n.am-scrobble-title[data-v-a42cc47fa407] {\n  font-size: 13px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-scrobble-sub[data-v-a42cc47fa407] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-scrobble-right[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-shrink: 0;\n}\n.am-replay-bento[data-v-a42cc47fa407] {\n  margin-top: 14px;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n}\n@media (max-width: 580px) {\n  .am-replay-bento[data-v-a42cc47fa407] {\n    grid-template-columns: 1fr;\n  }\n}\n.am-replay-card[data-v-a42cc47fa407] {\n  padding: 15px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;\n}\n.am-replay-card.highlight[data-v-a42cc47fa407] {\n  background:\n    linear-gradient(\n      145deg,\n      var(--am-accent-soft),\n      var(--am-surface-solid) 68%);\n  border-color: color-mix(in srgb, var(--am-accent) 28%, var(--am-border));\n}\n.am-replay-card-head[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11.5px;\n  font-weight: 590;\n  color: var(--am-fg-secondary);\n}\n.am-replay-card.highlight .am-replay-card-head[data-v-a42cc47fa407] {\n  color: var(--am-accent);\n}\n.am-replay-value[data-v-a42cc47fa407] {\n  font-size: 21px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  line-height: 1.2;\n}\n.am-replay-meta[data-v-a42cc47fa407] {\n  font-size: 11.5px;\n  line-height: 1.4;\n  color: var(--am-fg-muted);\n}\n.am-replay-chart-card[data-v-a42cc47fa407] {\n  margin-top: 14px;\n  padding: 15px 16px 13px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-replay-chart-head[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  margin-bottom: 12px;\n}\n.am-replay-chart-title[data-v-a42cc47fa407] {\n  font-size: 12.5px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-replay-chart-unit[data-v-a42cc47fa407] {\n  font-size: 11px;\n  color: var(--am-fg-muted);\n}\n.am-replay-bars[data-v-a42cc47fa407] {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 8px;\n  align-items: end;\n}\n.am-replay-bar-col[data-v-a42cc47fa407] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.am-replay-bar-num[data-v-a42cc47fa407] {\n  font-size: 10.5px;\n  font-weight: 560;\n  color: var(--am-fg-secondary);\n}\n.am-replay-bar-track[data-v-a42cc47fa407] {\n  width: 100%;\n  max-width: 24px;\n  height: 64px;\n  border-radius: 7px;\n  background: var(--am-surface-hover);\n  display: flex;\n  align-items: flex-end;\n  overflow: hidden;\n}\n.am-replay-bar-fill[data-v-a42cc47fa407] {\n  width: 100%;\n  border-radius: 7px;\n  background: var(--am-accent);\n  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);\n}\n.am-replay-bar-label[data-v-a42cc47fa407] {\n  font-size: 10.5px;\n  color: var(--am-fg-muted);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n.am-profile-cards-grid[data-v-a42cc47fa407] {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 10px;\n}\n@media (max-width: 560px) {\n  .am-profile-cards-grid[data-v-a42cc47fa407] {\n    grid-template-columns: 1fr;\n  }\n}\n.am-profile-archive-card[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  padding: 10px 12px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 150ms ease, transform 150ms ease;\n}\n.am-profile-archive-card[data-v-a42cc47fa407]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-1px);\n}\n.am-profile-archive-cover[data-v-a42cc47fa407] {\n  width: 42px;\n  height: 42px;\n  border-radius: 9px;\n  object-fit: cover;\n  flex-shrink: 0;\n  background: var(--am-surface-hover);\n}\n.am-profile-archive-cover.fallback[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-profile-archive-info[data-v-a42cc47fa407] {\n  flex: 1;\n  min-width: 0;\n}\n.am-profile-archive-title[data-v-a42cc47fa407] {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-profile-archive-sub[data-v-a42cc47fa407] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-profile-archive-arrow[data-v-a42cc47fa407] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-report-list-toolbar[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n.am-report-detail-head[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n.am-crumb-sep[data-v-a42cc47fa407] {\n  color: var(--am-fg-muted);\n  font-size: 12px;\n  user-select: none;\n}\n.am-editorial-art.fallback[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-surface-hover);\n  color: var(--am-fg-muted);\n  border: 1px solid var(--am-border);\n}\n.am-editorial-art.favorite-hero[data-v-a42cc47fa407] {\n  background:\n    linear-gradient(\n      145deg,\n      #fa233b 0%,\n      #fb5c74 100%);\n  color: #ffffff;\n  border-color: transparent;\n  box-shadow: 0 18px 40px -14px rgba(250, 35, 59, 0.48);\n}\n.am-playlist-toolbar-row[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n  margin-bottom: 12px;\n}\n.am-playlist-filter-box[data-v-a42cc47fa407] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex: 1;\n  min-width: 210px;\n  max-width: 340px;\n  padding: 6px 11px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  transition: border-color 150ms ease, box-shadow 150ms ease;\n}\n.am-playlist-filter-box[data-v-a42cc47fa407]:focus-within {\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-playlist-filter-icon[data-v-a42cc47fa407] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-playlist-filter-input[data-v-a42cc47fa407] {\n  flex: 1;\n  min-width: 0;\n  border: 0;\n  outline: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n}\n.am-playlist-filter-input[data-v-a42cc47fa407]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-playlist-filter-clear[data-v-a42cc47fa407] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 18px;\n  height: 18px;\n  border-radius: 999px;\n  border: 0;\n  background: var(--am-surface-hover);\n  color: var(--am-fg-secondary);\n  cursor: pointer;\n}\n.am-playlist-load-more[data-v-a42cc47fa407] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 16px 0 6px;\n}\n.am-sync-chip[data-v-a42cc47fa407] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 3px 9px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 500;\n  color: var(--am-fg-secondary);\n  background: var(--am-surface-hover);\n}\n.am-sync-chip-dot[data-v-a42cc47fa407] {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: #22c55e;\n  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.am-art-card[data-v-accac22828ab] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-accac22828ab] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-accac22828ab]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-accac22828ab] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-accac22828ab] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-accac22828ab] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-accac22828ab] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-top-actions[data-v-accac22828ab] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-accac22828ab] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-accac22828ab]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-accac22828ab]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-accac22828ab] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-play[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-accac22828ab]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-accac22828ab] {\n  animation: amSpin-accac22828ab 0.8s linear infinite;\n}\n@keyframes amSpin-accac22828ab {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-accac22828ab] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-accac22828ab] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-accac22828ab] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n.ui-modal-backdrop[data-v-5d844ec0461e] {\n  position: fixed;\n  inset: 0;\n  z-index: 60;\n  background: var(--am-backdrop);\n  backdrop-filter: blur(10px);\n  -webkit-backdrop-filter: blur(10px);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n.ui-modal-panel[data-v-5d844ec0461e] {\n  width: 100%;\n  max-width: 520px;\n  max-height: 85vh;\n  display: flex;\n  flex-direction: column;\n  border-radius: 16px;\n  background: var(--am-surface-solid);\n  border: 1px solid var(--am-border-strong);\n  box-shadow: var(--am-modal-shadow);\n  overflow: hidden;\n}\n.ui-modal-head[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 18px 20px 12px;\n}\n.ui-modal-title[data-v-5d844ec0461e] {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 680;\n  letter-spacing: -0.015em;\n  color: var(--am-fg);\n}\n.ui-modal-desc[data-v-5d844ec0461e] {\n  margin: 4px 0 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  line-height: 1.45;\n}\n.ui-modal-close[data-v-5d844ec0461e] {\n  width: 28px;\n  height: 28px;\n  border-radius: 8px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n.ui-modal-close[data-v-5d844ec0461e]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-modal-body[data-v-5d844ec0461e] {\n  padding: 4px 20px 18px;\n  overflow-y: auto;\n}\n.ui-modal-foot[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n  padding: 12px 20px 16px;\n  border-top: 1px solid var(--am-hairline);\n}\n.ui-modal-anim-enter-active[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active[data-v-5d844ec0461e] {\n  transition: opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-active .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active .ui-modal-panel[data-v-5d844ec0461e] {\n  transition: transform 220ms var(--am-spring), opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-from[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to[data-v-5d844ec0461e] {\n  opacity: 0;\n}\n.ui-modal-anim-enter-from .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to .ui-modal-panel[data-v-5d844ec0461e] {\n  transform: scale(0.955) translateY(6px);\n  opacity: 0;\n}\n\n/* <stdin> */\n.am-skel-list[data-v-b78882ef1743] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n.am-skel-row[data-v-b78882ef1743] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  min-width: 0;\n}\n.am-skel-thumb[data-v-b78882ef1743] {\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  flex-shrink: 0;\n}\n.am-skel-num[data-v-b78882ef1743] {\n  width: 26px;\n  height: 14px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-skel-body[data-v-b78882ef1743] {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.am-skel-line[data-v-b78882ef1743] {\n  border-radius: 5px;\n}\n.am-skel-line.title[data-v-b78882ef1743] {\n  height: 13px;\n}\n.am-skel-line.sub[data-v-b78882ef1743] {\n  height: 10px;\n}\n.am-skel-time[data-v-b78882ef1743] {\n  width: 34px;\n  height: 11px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-shimmer[data-v-b78882ef1743] {\n  background: var(--am-muted-surface);\n  animation: amSkelPulse-b78882ef1743 1.35s ease-in-out infinite;\n}\n@keyframes amSkelPulse-b78882ef1743 {\n  0%, 100% {\n    opacity: 0.45;\n  }\n  50% {\n    opacity: 0.88;\n  }\n}\n\n/* <stdin> */\n.am-track-row[data-v-66830274f17e] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-66830274f17e]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-66830274f17e]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-66830274f17e]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-66830274f17e] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-66830274f17e] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-66830274f17e] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-66830274f17e] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-66830274f17e] {\n  opacity: 1;\n}\n.am-track-num[data-v-66830274f17e] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-66830274f17e] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-66830274f17e] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-66830274f17e] {\n  display: block;\n}\n.am-track-body[data-v-66830274f17e] {\n  flex: 1;\n  min-width: 0;\n}\n.am-track-title-line[data-v-66830274f17e] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-66830274f17e] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-66830274f17e] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-66830274f17e] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-66830274f17e]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-66830274f17e] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-66830274f17e],\n.am-track-row:focus-within .am-track-more[data-v-66830274f17e] {\n  opacity: 1;\n}\n.am-track-more[data-v-66830274f17e]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-66830274f17e] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(MusicHubDrawer_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-hub-sticky[data-v-63c4fde70101] {\n  position: sticky;\n  top: 0;\n  z-index: 20;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  background: var(--am-header-glass);\n  backdrop-filter: blur(22px) saturate(180%);\n  -webkit-backdrop-filter: blur(22px) saturate(180%);\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-hub-sticky-inner[data-v-63c4fde70101] {\n  width: 100%;\n  padding: 13px 2rem;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n}\n@media (max-width: 780px) {\n  .am-hub-sticky-inner[data-v-63c4fde70101] {\n    padding: 12px 18px;\n  }\n}\n.am-profile-chip[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n}\n.am-profile-avatar[data-v-63c4fde70101] {\n  width: 40px;\n  height: 40px;\n  border-radius: 50%;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);\n}\n.am-profile-avatar.fallback[data-v-63c4fde70101] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-profile-meta[data-v-63c4fde70101] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-profile-name-row[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n}\n.am-profile-name[data-v-63c4fde70101] {\n  font-size: 14.5px;\n  font-weight: 670;\n  letter-spacing: -0.01em;\n  color: var(--am-fg);\n}\n.am-profile-sub[data-v-63c4fde70101] {\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  margin-top: 1px;\n}\n.am-hub-nav-right[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-live-radio-pill[data-v-63c4fde70101] {\n  height: 30px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid var(--am-danger-soft);\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: transform 140ms var(--am-spring);\n}\n.am-live-radio-pill[data-v-63c4fde70101]:hover {\n  transform: scale(1.02);\n}\n.am-tab-body[data-v-63c4fde70101] {\n  padding-top: 18px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n}\n.am-library-toolbar[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  margin-bottom: 20px;\n  flex-wrap: wrap;\n}\n.am-filter-pills[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n.am-pill[data-v-63c4fde70101] {\n  height: 30px;\n  padding: 0 13px;\n  border-radius: 999px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  cursor: pointer;\n  transition: background-color 160ms var(--am-spring), color 160ms ease;\n}\n.am-pill[data-v-63c4fde70101]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-pill.active[data-v-63c4fde70101] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n  font-weight: 630;\n}\n.am-library-actions[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-empty-box[data-v-63c4fde70101] {\n  margin-top: 28px;\n  padding: 52px 24px;\n  border-radius: 18px;\n  border: 1px dashed var(--am-border-strong);\n  background: var(--am-surface);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  gap: 10px;\n  color: var(--am-fg-secondary);\n}\n.am-empty-box h3[data-v-63c4fde70101] {\n  margin: 4px 0 0;\n  font-size: 16.5px;\n  font-weight: 670;\n  color: var(--am-fg);\n}\n.am-empty-box p[data-v-63c4fde70101] {\n  margin: 0;\n  max-width: 460px;\n  font-size: 13px;\n  line-height: 1.55;\n}\n.am-spotlight-header[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  margin-bottom: 18px;\n}\n.am-spotlight-capsule[data-v-63c4fde70101] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n  max-width: 520px;\n  height: 40px;\n  padding: 0 6px 0 13px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-spotlight-capsule[data-v-63c4fde70101]:focus-within {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-spotlight-icon[data-v-63c4fde70101] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-spotlight-input[data-v-63c4fde70101] {\n  flex: 1;\n  min-width: 0;\n  height: 100%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13.2px;\n  padding: 0 10px;\n  outline: none;\n}\n.am-spotlight-input[data-v-63c4fde70101]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-spotlight-clear[data-v-63c4fde70101] {\n  width: 24px;\n  height: 24px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-muted);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  margin-right: 4px;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n.am-spotlight-clear[data-v-63c4fde70101]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-spotlight-submit[data-v-63c4fde70101] {\n  height: 28px;\n  padding: 0 12px;\n  border-radius: 8px;\n  border: 0;\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  flex-shrink: 0;\n  transition: opacity 150ms ease, transform 130ms var(--am-spring);\n}\n.am-spotlight-submit[data-v-63c4fde70101]:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n.am-spotlight-submit[data-v-63c4fde70101]:not(:disabled):active {\n  transform: scale(0.96);\n}\n.am-search-summary-bar[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n}\n.am-text-btn[data-v-63c4fde70101] {\n  border: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  cursor: pointer;\n  padding: 4px 6px;\n  border-radius: 6px;\n}\n.am-text-btn[data-v-63c4fde70101]:hover {\n  background: var(--am-accent-soft);\n}\n.am-nowplaying-card[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 14px 18px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  flex-wrap: wrap;\n}\n.am-nowplaying-left[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 14px;\n  min-width: 0;\n}\n.am-nowplaying-art[data-v-63c4fde70101] {\n  width: 54px;\n  height: 54px;\n  border-radius: 11px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow);\n}\n.am-nowplaying-art.fallback[data-v-63c4fde70101] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-nowplaying-meta[data-v-63c4fde70101] {\n  min-width: 0;\n}\n.am-nowplaying-eyebrow[data-v-63c4fde70101] {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n  font-weight: 650;\n  color: var(--am-accent);\n}\n.am-nowplaying-title[data-v-63c4fde70101] {\n  margin-top: 2px;\n  font-size: 15px;\n  font-weight: 680;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-sub[data-v-63c4fde70101] {\n  margin-top: 1px;\n  font-size: 12.2px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-actions[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-detail-page[data-v-63c4fde70101] {\n  display: flex;\n  flex-direction: column;\n}\n.am-breadcrumb-bar[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 14px;\n}\n.am-back-pill[data-v-63c4fde70101] {\n  height: 32px;\n  padding: 0 12px 0 9px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition:\n    background-color 160ms ease,\n    border-color 160ms ease,\n    transform 130ms var(--am-spring);\n}\n.am-back-pill[data-v-63c4fde70101]:hover {\n  background: var(--am-surface-hover);\n  border-color: var(--am-border-strong);\n}\n.am-back-pill[data-v-63c4fde70101]:active {\n  transform: scale(0.97);\n}\n.am-crumb-root[data-v-63c4fde70101] {\n  height: 32px;\n  padding: 0 10px;\n  border-radius: 999px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.2px;\n  cursor: pointer;\n}\n.am-crumb-root[data-v-63c4fde70101]:hover {\n  color: var(--am-fg);\n  background: var(--am-surface-hover);\n}\n.am-editorial-hero[data-v-63c4fde70101] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 28px;\n  padding: 22px 24px;\n  border-radius: 20px;\n  overflow: hidden;\n  background: var(--am-surface);\n  border: 1px solid var(--am-hairline);\n}\n.am-editorial-glow[data-v-63c4fde70101] {\n  position: absolute;\n  inset: -30%;\n  background-size: cover;\n  background-position: center;\n  filter: blur(56px) saturate(170%);\n  opacity: 0.18;\n  pointer-events: none;\n  z-index: 0;\n}\n@media (max-width: 640px) {\n  .am-editorial-hero[data-v-63c4fde70101] {\n    flex-direction: column;\n    align-items: flex-start;\n    gap: 18px;\n  }\n}\n.am-editorial-art[data-v-63c4fde70101] {\n  position: relative;\n  z-index: 1;\n  width: 152px;\n  height: 152px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-editorial-art.artist[data-v-63c4fde70101] {\n  border-radius: 50%;\n}\n.am-editorial-art.album[data-v-63c4fde70101] {\n  border-radius: 16px;\n}\n.am-editorial-copy[data-v-63c4fde70101] {\n  position: relative;\n  z-index: 1;\n  flex: 1;\n  min-width: 0;\n}\n.am-editorial-eyebrow[data-v-63c4fde70101] {\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  color: var(--am-accent);\n}\n.am-editorial-title[data-v-63c4fde70101] {\n  margin: 5px 0 7px;\n  font-size: 30px;\n  font-weight: 780;\n  letter-spacing: -0.028em;\n  color: var(--am-fg);\n  line-height: 1.18;\n}\n.am-editorial-meta[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 4px;\n  font-size: 13px;\n  font-weight: 520;\n  color: var(--am-fg-secondary);\n}\n.am-author-link[data-v-63c4fde70101] {\n  border: 0;\n  padding: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-weight: 620;\n  cursor: pointer;\n}\n.am-author-link[data-v-63c4fde70101]:hover {\n  text-decoration: underline;\n}\n.am-editorial-bio[data-v-63c4fde70101] {\n  margin: 10px 0 0;\n  max-width: 780px;\n  font-size: 12.6px;\n  line-height: 1.58;\n  color: var(--am-fg-secondary);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  cursor: pointer;\n}\n.am-editorial-bio.expanded[data-v-63c4fde70101] {\n  display: block;\n  -webkit-line-clamp: unset;\n}\n.am-editorial-actions[data-v-63c4fde70101] {\n  margin-top: 16px;\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n.am-album-tracklist[data-v-63c4fde70101] {\n  margin-top: 20px;\n  display: flex;\n  flex-direction: column;\n}\n.am-artist-grid[data-v-63c4fde70101] {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));\n  gap: 20px 16px;\n}\n.am-artist-circle-card[data-v-63c4fde70101] {\n  border: 0;\n  background: transparent;\n  padding: 10px 8px;\n  border-radius: 16px;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  cursor: pointer;\n  color: var(--am-fg);\n  font: inherit;\n  transition: background-color 180ms var(--am-spring), transform 200ms var(--am-spring);\n}\n.am-artist-circle-card[data-v-63c4fde70101]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-2px);\n}\n.am-artist-circle-card img[data-v-63c4fde70101] {\n  width: 102px;\n  height: 102px;\n  border-radius: 50%;\n  object-fit: cover;\n  box-shadow: var(--am-cover-shadow);\n  margin-bottom: 10px;\n  transition: transform 240ms var(--am-spring);\n}\n.am-artist-circle-card:hover img[data-v-63c4fde70101] {\n  transform: scale(1.045);\n}\n.am-artist-cname[data-v-63c4fde70101] {\n  font-size: 13.5px;\n  font-weight: 620;\n}\n.am-artist-csub[data-v-63c4fde70101] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n}\n.am-settings-panel[data-v-63c4fde70101] {\n  max-width: 780px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  padding: 4px 20px;\n}\n.am-setting-row[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 16px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-setting-row.last[data-v-63c4fde70101] {\n  border-bottom: 0;\n}\n.am-setting-title[data-v-63c4fde70101] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-setting-desc[data-v-63c4fde70101] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-hub-disclaimer[data-v-63c4fde70101] {\n  max-width: 780px;\n  margin-top: 14px;\n  padding: 14px 18px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n}\n.am-hub-disclaimer-title[data-v-63c4fde70101] {\n  font-size: 12.5px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 5px;\n}\n.am-hub-disclaimer-intro[data-v-63c4fde70101] {\n  margin: 0;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-hub-disclaimer-list[data-v-63c4fde70101] {\n  margin: 6px 0 0;\n  padding-left: 16px;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-hub-disclaimer-list li + li[data-v-63c4fde70101] {\n  margin-top: 2px;\n}\n.am-modal-option-row[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 12px 14px;\n  border-radius: 12px;\n  background: var(--am-muted-surface);\n  cursor: pointer;\n}\n.am-push-studio[data-v-63c4fde70101] {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);\n  gap: 12px;\n  align-items: stretch;\n}\n@media (max-width: 580px) {\n  .am-push-studio[data-v-63c4fde70101] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-push-arrow[data-v-63c4fde70101] {\n    display: none;\n  }\n}\n.am-push-col[data-v-63c4fde70101] {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.am-push-col-title[data-v-63c4fde70101] {\n  font-size: 12px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 8px;\n}\n.am-push-arrow[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n  padding-top: 24px;\n}\n.am-pick-list[data-v-63c4fde70101] {\n  height: 220px;\n  overflow-y: auto;\n  border-radius: 11px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  padding: 4px;\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n.am-pick-item[data-v-63c4fde70101] {\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  padding: 8px 10px;\n  border-radius: 8px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n.am-pick-item[data-v-63c4fde70101]:hover {\n  background: var(--am-surface-hover);\n}\n.am-pick-item.selected[data-v-63c4fde70101] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-pick-main[data-v-63c4fde70101] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-pick-name[data-v-63c4fde70101] {\n  font-size: 12.5px;\n  font-weight: 580;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-pick-sub[data-v-63c4fde70101] {\n  font-size: 11px;\n  opacity: 0.75;\n  margin-top: 1px;\n}\n.am-pick-check[data-v-63c4fde70101] {\n  flex-shrink: 0;\n}\n.am-pick-empty[data-v-63c4fde70101] {\n  padding: 32px 12px;\n  text-align: center;\n  font-size: 12px;\n  color: var(--am-fg-muted);\n}\n.am-scrobble-strip[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n  min-width: 0;\n  max-width: 100%;\n  padding: 13px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-scrobble-left[data-v-63c4fde70101] {\n  display: flex;\n  align-items: flex-start;\n  gap: 11px;\n  min-width: 0;\n  flex: 1 1 240px;\n}\n.am-scrobble-dot[data-v-63c4fde70101] {\n  width: 9px;\n  height: 9px;\n  border-radius: 999px;\n  margin-top: 5px;\n  flex-shrink: 0;\n  background: var(--am-fg-muted);\n  opacity: 0.45;\n  transition:\n    background-color 180ms ease,\n    box-shadow 180ms ease,\n    opacity 180ms ease;\n}\n.am-scrobble-dot.active[data-v-63c4fde70101] {\n  background: var(--am-accent);\n  opacity: 1;\n  box-shadow: 0 0 0 4px var(--am-accent-soft);\n}\n.am-scrobble-copy[data-v-63c4fde70101] {\n  min-width: 0;\n}\n.am-scrobble-title[data-v-63c4fde70101] {\n  font-size: 13px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-scrobble-sub[data-v-63c4fde70101] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-scrobble-right[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-shrink: 0;\n}\n.am-replay-bento[data-v-63c4fde70101] {\n  margin-top: 14px;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n  min-width: 0;\n  max-width: 100%;\n}\n@media (max-width: 720px) {\n  .am-replay-bento[data-v-63c4fde70101] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-replay-card[data-v-63c4fde70101] {\n  min-width: 0;\n  max-width: 100%;\n  overflow: hidden;\n  padding: 15px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;\n}\n.am-replay-card.highlight[data-v-63c4fde70101] {\n  background:\n    linear-gradient(\n      145deg,\n      var(--am-accent-soft),\n      var(--am-surface-solid) 68%);\n  border-color: color-mix(in srgb, var(--am-accent) 28%, var(--am-border));\n}\n.am-replay-card-head[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  font-size: 11.5px;\n  font-weight: 590;\n  color: var(--am-fg-secondary);\n}\n.am-replay-card.highlight .am-replay-card-head[data-v-63c4fde70101] {\n  color: var(--am-accent);\n}\n.am-replay-value[data-v-63c4fde70101] {\n  min-width: 0;\n  font-size: 21px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  line-height: 1.2;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-replay-meta[data-v-63c4fde70101] {\n  min-width: 0;\n  font-size: 11.5px;\n  line-height: 1.4;\n  color: var(--am-fg-muted);\n}\n.am-replay-chart-card[data-v-63c4fde70101] {\n  margin-top: 14px;\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: clip;\n  padding: 15px 16px 13px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-replay-chart-head[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  margin-bottom: 12px;\n}\n.am-replay-chart-title[data-v-63c4fde70101] {\n  font-size: 12.5px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-replay-chart-unit[data-v-63c4fde70101] {\n  font-size: 11px;\n  color: var(--am-fg-muted);\n}\n.am-replay-bars[data-v-63c4fde70101] {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 8px;\n  align-items: end;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n}\n.am-replay-bar-col[data-v-63c4fde70101] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n}\n.am-replay-bar-num[data-v-63c4fde70101] {\n  font-size: 10.5px;\n  font-weight: 560;\n  color: var(--am-fg-secondary);\n}\n.am-replay-bar-track[data-v-63c4fde70101] {\n  width: 100%;\n  max-width: 24px;\n  height: 64px;\n  border-radius: 7px;\n  background: var(--am-surface-hover);\n  display: flex;\n  align-items: flex-end;\n  overflow: hidden;\n}\n.am-replay-bar-fill[data-v-63c4fde70101] {\n  width: 100%;\n  border-radius: 7px;\n  background: var(--am-accent);\n  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);\n}\n.am-replay-bar-label[data-v-63c4fde70101] {\n  font-size: 10.5px;\n  color: var(--am-fg-muted);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  max-width: 100%;\n}\n.am-profile-cards-grid[data-v-63c4fde70101] {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 10px;\n}\n@media (max-width: 560px) {\n  .am-profile-cards-grid[data-v-63c4fde70101] {\n    grid-template-columns: 1fr;\n  }\n}\n.am-profile-archive-card[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n  padding: 10px 12px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 150ms ease, transform 150ms ease;\n}\n.am-profile-archive-card[data-v-63c4fde70101]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-1px);\n}\n.am-profile-archive-cover[data-v-63c4fde70101] {\n  width: 42px;\n  height: 42px;\n  border-radius: 9px;\n  object-fit: cover;\n  flex-shrink: 0;\n  background: var(--am-surface-hover);\n}\n.am-profile-archive-cover.fallback[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-profile-archive-info[data-v-63c4fde70101] {\n  flex: 1;\n  min-width: 0;\n}\n.am-profile-archive-title[data-v-63c4fde70101] {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-profile-archive-sub[data-v-63c4fde70101] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-profile-archive-arrow[data-v-63c4fde70101] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-report-list-toolbar[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n.am-report-detail-head[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n.am-crumb-sep[data-v-63c4fde70101] {\n  color: var(--am-fg-muted);\n  font-size: 12px;\n  user-select: none;\n}\n.am-editorial-art.fallback[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-surface-hover);\n  color: var(--am-fg-muted);\n  border: 1px solid var(--am-border);\n}\n.am-editorial-art.favorite-hero[data-v-63c4fde70101] {\n  background:\n    linear-gradient(\n      145deg,\n      #fa233b 0%,\n      #fb5c74 100%);\n  color: #ffffff;\n  border-color: transparent;\n  box-shadow: 0 18px 40px -14px rgba(250, 35, 59, 0.48);\n}\n.am-playlist-toolbar-row[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n  margin-bottom: 12px;\n}\n.am-playlist-filter-box[data-v-63c4fde70101] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex: 1;\n  min-width: 210px;\n  max-width: 340px;\n  padding: 6px 11px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  transition: border-color 150ms ease, box-shadow 150ms ease;\n}\n.am-playlist-filter-box[data-v-63c4fde70101]:focus-within {\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-playlist-filter-icon[data-v-63c4fde70101] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-playlist-filter-input[data-v-63c4fde70101] {\n  flex: 1;\n  min-width: 0;\n  border: 0;\n  outline: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n}\n.am-playlist-filter-input[data-v-63c4fde70101]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-playlist-filter-clear[data-v-63c4fde70101] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 18px;\n  height: 18px;\n  border-radius: 999px;\n  border: 0;\n  background: var(--am-surface-hover);\n  color: var(--am-fg-secondary);\n  cursor: pointer;\n}\n.am-playlist-load-more[data-v-63c4fde70101] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 16px 0 8px;\n  min-height: 44px;\n}\n.am-load-more-status[data-v-63c4fde70101] {\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  font-size: 12.2px;\n  color: var(--am-fg-secondary);\n}\n.am-spin[data-v-63c4fde70101] {\n  animation: am-spin-kf-63c4fde70101 0.9s linear infinite;\n}\n@keyframes am-spin-kf-63c4fde70101 {\n  from {\n    transform: rotate(0deg);\n  }\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-sync-chip[data-v-63c4fde70101] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 3px 9px;\n  border-radius: 999px;\n  font-size: 11px;\n  font-weight: 500;\n  color: var(--am-fg-secondary);\n  background: var(--am-surface-hover);\n}\n.am-sync-chip-dot[data-v-63c4fde70101] {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: #22c55e;\n  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);\n}\n\n/* <stdin> */\n.ui-modal-backdrop[data-v-5d844ec0461e] {\n  position: fixed;\n  inset: 0;\n  z-index: 60;\n  background: var(--am-backdrop);\n  backdrop-filter: blur(10px);\n  -webkit-backdrop-filter: blur(10px);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n.ui-modal-panel[data-v-5d844ec0461e] {\n  width: 100%;\n  max-width: 520px;\n  max-height: 85vh;\n  display: flex;\n  flex-direction: column;\n  border-radius: 16px;\n  background: var(--am-surface-solid);\n  border: 1px solid var(--am-border-strong);\n  box-shadow: var(--am-modal-shadow);\n  overflow: hidden;\n}\n.ui-modal-head[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 18px 20px 12px;\n}\n.ui-modal-title[data-v-5d844ec0461e] {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 680;\n  letter-spacing: -0.015em;\n  color: var(--am-fg);\n}\n.ui-modal-desc[data-v-5d844ec0461e] {\n  margin: 4px 0 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  line-height: 1.45;\n}\n.ui-modal-close[data-v-5d844ec0461e] {\n  width: 28px;\n  height: 28px;\n  border-radius: 8px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n.ui-modal-close[data-v-5d844ec0461e]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-modal-body[data-v-5d844ec0461e] {\n  padding: 4px 20px 18px;\n  overflow-y: auto;\n}\n.ui-modal-foot[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n  padding: 12px 20px 16px;\n  border-top: 1px solid var(--am-hairline);\n}\n.ui-modal-anim-enter-active[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active[data-v-5d844ec0461e] {\n  transition: opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-active .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active .ui-modal-panel[data-v-5d844ec0461e] {\n  transition: transform 220ms var(--am-spring), opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-from[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to[data-v-5d844ec0461e] {\n  opacity: 0;\n}\n.ui-modal-anim-enter-from .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to .ui-modal-panel[data-v-5d844ec0461e] {\n  transform: scale(0.955) translateY(6px);\n  opacity: 0;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n.am-art-card[data-v-accac22828ab] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-accac22828ab] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-accac22828ab]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-accac22828ab] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-accac22828ab] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-accac22828ab] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-accac22828ab] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-top-actions[data-v-accac22828ab] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-accac22828ab] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-accac22828ab]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-accac22828ab]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-accac22828ab] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-play[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-accac22828ab]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-accac22828ab] {\n  animation: amSpin-accac22828ab 0.8s linear infinite;\n}\n@keyframes amSpin-accac22828ab {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-accac22828ab] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-accac22828ab] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-accac22828ab] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.am-track-row[data-v-bf1c2aa48217] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  max-width: 100%;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-bf1c2aa48217]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-bf1c2aa48217]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-bf1c2aa48217]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-bf1c2aa48217] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-bf1c2aa48217] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-bf1c2aa48217] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-bf1c2aa48217] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-bf1c2aa48217] {\n  opacity: 1;\n}\n.am-track-num[data-v-bf1c2aa48217] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-bf1c2aa48217] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-bf1c2aa48217] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-bf1c2aa48217] {\n  display: block;\n}\n.am-track-body[data-v-bf1c2aa48217] {\n  flex: 1;\n  min-width: 0;\n  contain: inline-size;\n}\n.am-track-title-line[data-v-bf1c2aa48217] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-bf1c2aa48217] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-bf1c2aa48217] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-bf1c2aa48217] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-bf1c2aa48217]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-bf1c2aa48217] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-bf1c2aa48217],\n.am-track-row:focus-within .am-track-more[data-v-bf1c2aa48217] {\n  opacity: 1;\n}\n.am-track-more[data-v-bf1c2aa48217]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-bf1c2aa48217] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n.am-skel-list[data-v-b78882ef1743] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n.am-skel-row[data-v-b78882ef1743] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  min-width: 0;\n}\n.am-skel-thumb[data-v-b78882ef1743] {\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  flex-shrink: 0;\n}\n.am-skel-num[data-v-b78882ef1743] {\n  width: 26px;\n  height: 14px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-skel-body[data-v-b78882ef1743] {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.am-skel-line[data-v-b78882ef1743] {\n  border-radius: 5px;\n}\n.am-skel-line.title[data-v-b78882ef1743] {\n  height: 13px;\n}\n.am-skel-line.sub[data-v-b78882ef1743] {\n  height: 10px;\n}\n.am-skel-time[data-v-b78882ef1743] {\n  width: 34px;\n  height: 11px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-shimmer[data-v-b78882ef1743] {\n  background: var(--am-muted-surface);\n  animation: amSkelPulse-b78882ef1743 1.35s ease-in-out infinite;\n}\n@keyframes amSkelPulse-b78882ef1743 {\n  0%, 100% {\n    opacity: 0.45;\n  }\n  50% {\n    opacity: 0.88;\n  }\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(MusicHubDrawer_default,bridge);};};
 
 // Visible plugin surface: settings
 const ViewSettingsSurface = /* @ceru-self-contained */ function ViewSettingsSurface(__ceruDeps){
@@ -28282,12 +29855,21 @@ var __ceru_component2 = /* @__PURE__ */ _defineComponent2({
     const state = useViewState();
     const loadSettings = useAction("settings.state");
     const updateSettings = useAction("hub.updateSettings");
+    const toastAction = useAction(
+      "ui.toast"
+    );
     const saving = ref(false);
     async function handleToggle(patch) {
       if (saving.value) return;
       saving.value = true;
       try {
         await updateSettings(patch);
+      } catch (err) {
+        const msg = (err instanceof Error ? err.message : String(err || "")).trim();
+        if (msg && !/^未开启「.+?」权限/.test(msg)) {
+          void toastAction({ level: "error", message: msg }).catch(() => {
+          });
+        }
       } finally {
         saving.value = false;
       }
@@ -28437,9 +30019,9 @@ var __ceru_component2 = /* @__PURE__ */ _defineComponent2({
     };
   }
 });
-__ceru_component2.__scopeId = "data-v-7b9c0b5a084d";
+__ceru_component2.__scopeId = "data-v-be544d7c37d1";
 var SettingsView_default = __ceru_component2;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-settings-stack[data-v-7b9c0b5a084d] {\n  display: flex;\n  flex-direction: column;\n}\n.am-settings-card[data-v-7b9c0b5a084d] {\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  padding: 4px 18px;\n}\n.am-settings-row[data-v-7b9c0b5a084d] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 15px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-settings-row.last[data-v-7b9c0b5a084d] {\n  border-bottom: 0;\n}\n.am-settings-copy[data-v-7b9c0b5a084d] {\n  min-width: 0;\n}\n.am-settings-title[data-v-7b9c0b5a084d] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-settings-desc[data-v-7b9c0b5a084d] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-disclaimer-card[data-v-7b9c0b5a084d] {\n  margin-top: 12px;\n  padding: 13px 16px;\n  border-radius: 12px;\n  border: 1px solid var(--am-hairline);\n  background: var(--am-muted-surface);\n}\n.am-disclaimer-title[data-v-7b9c0b5a084d] {\n  font-size: 12.5px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 5px;\n}\n.am-disclaimer-intro[data-v-7b9c0b5a084d] {\n  margin: 0;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-disclaimer-list[data-v-7b9c0b5a084d] {\n  margin: 6px 0 0;\n  padding-left: 16px;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-disclaimer-list li + li[data-v-7b9c0b5a084d] {\n  margin-top: 2px;\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(SettingsView_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-settings-stack[data-v-be544d7c37d1] {\n  display: flex;\n  flex-direction: column;\n}\n.am-settings-card[data-v-be544d7c37d1] {\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  padding: 4px 18px;\n}\n.am-settings-row[data-v-be544d7c37d1] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 15px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-settings-row.last[data-v-be544d7c37d1] {\n  border-bottom: 0;\n}\n.am-settings-copy[data-v-be544d7c37d1] {\n  min-width: 0;\n}\n.am-settings-title[data-v-be544d7c37d1] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-settings-desc[data-v-be544d7c37d1] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-disclaimer-card[data-v-be544d7c37d1] {\n  margin-top: 12px;\n  padding: 13px 16px;\n  border-radius: 12px;\n  border: 1px solid var(--am-hairline);\n  background: var(--am-muted-surface);\n}\n.am-disclaimer-title[data-v-be544d7c37d1] {\n  font-size: 12.5px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 5px;\n}\n.am-disclaimer-intro[data-v-be544d7c37d1] {\n  margin: 0;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-disclaimer-list[data-v-be544d7c37d1] {\n  margin: 6px 0 0;\n  padding-left: 16px;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-disclaimer-list li + li[data-v-be544d7c37d1] {\n  margin-top: 2px;\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(SettingsView_default,bridge);};};
 
 const surfaces = {
 "login": ViewLoginSurface,
