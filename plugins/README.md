@@ -5,8 +5,8 @@
 | 版本 | 订阅索引                       | 当前收录 |
 | ---- | ------------------------------ | -------: |
 | v2   | [index.v2.json](index.v2.json) |        7 |
-| v3   | [index.v3.json](index.v3.json) |        7 |
-| 全部 | [index.json](index.json)       |       14 |
+| v3   | [index.v3.json](index.v3.json) |        8 |
+| 全部 | [index.json](index.json)       |       15 |
 
 订阅时使用对应 JSON 文件的 Raw 地址：
 
@@ -32,6 +32,7 @@
 
 | 插件                                              |   版本 | 作者                | 说明                                                                | 源码                                                                         |
 | ------------------------------------------------- | -----: | ------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| [酷狗音乐](v3/ceru.kugou-account/README.md)       |  1.0.0 | CeruMusic           | 扫码/Cookie 登录与概念版 VIP、现在就听与漫游、8 档母带与云盘、KRC 歌词与听歌报告 | [源码仓库](https://github.com/timeshiftsauce/ceru-kugou-account)             |
 | [网易云音乐](v3/ceru.netease-account/README.md)   |  2.0.4 | CeruMusic           | 扫码/Cookie 登录、现在就听与 FM/漫游、8 档音质与云盘、YRC 歌词与听歌报告 | 未提供                                                                       |
 | [QQ音乐](v3/ceru.qq-account/README.md)            |  1.0.6 | CeruMusic           | 扫码登录、现在就听与电台、8 档母带流解密、QRC 歌词、歌单与听歌报告  | [源码仓库](https://github.com/timeshiftsauce/ceru-qqaccount-music)           |
 | [繁体歌词](v3/ceru.traditional-lyrics/README.md)  |  1.1.0 | 澜音                | OpenCC 简繁歌词转换，保留逐字时间轴与罗马音                         | [源码仓库](https://github.com/timeshiftsauce/ceru-plugin-traditional-lyrics) |

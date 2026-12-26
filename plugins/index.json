@@ -20,6 +20,25 @@
       "sha256": "5d05379380151c73f39cdf2ae8ae02ca40f5c93634429311c174032f4594faa7"
     },
     {
+      "id": "ceru.kugou-account",
+      "name": "酷狗音乐",
+      "icon": {
+        "type": "preset",
+        "name": "music",
+        "hue": 208
+      },
+      "version": "1.0.0",
+      "description": "澜音 v3 酷狗音乐插件（音源 kg）：支持酷狗/微信扫码与 Cookie 登录自动续期、概念版畅听 VIP 签到、现在就听推荐与私人 FM/相似漫游电台、6 大维度歌单广场、50+ 官方榜单、8 档音质（含蝰蛇母带/全景声）与个人音乐云盘、KRC 逐字歌词、超清封面、红心/歌单双向同步、听歌等级时长回传报告及小酱 AI 工具",
+      "author": "CeruMusic",
+      "license": "MIT",
+      "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/ceru.kugou-account",
+      "sourceCode": "https://github.com/timeshiftsauce/ceru-kugou-account",
+      "entry": "plugin.js",
+      "apiVersion": 3,
+      "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/ceru.kugou-account/plugin.js",
+      "sha256": "dbd01ef7035cb854c56dda7c433d57286196cc6ce8ae919facd1aa2ef001ed71"
+    },
+    {
       "id": "ceru.lx-playlist-import",
       "name": "洛雪歌单导入",
       "icon": {
