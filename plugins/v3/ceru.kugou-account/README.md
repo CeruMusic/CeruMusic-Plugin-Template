@@ -40,8 +40,8 @@
 
 ## 验证记录与反馈
 
-- **制品摘要（SHA-256）**：`dbd01ef7035cb854c56dda7c433d57286196cc6ce8ae919facd1aa2ef001ed71`（`1,120,990` bytes，`codeDigest: sha256:a5bcbdfd332a43e1b6cd3736c7c2509b7bbe937e735cdb502ed1a3e81926a844`）。
-- **已执行验证**：在 Node.js 22 环境下通过 `npm run check:compat`、`npm run typecheck`、`npm run build`、`npm run validate` 及 `npm test`（10 项沙盒契约、回归与真实接口联调测试全部通过，覆盖 `kg` 标识与条件挂载、KRC XOR+Zlib 逐字/译文/罗马音解密与转换导出、真实曲库搜索/四分类联想/热搜、6 大维度分类广场/50+ 官方榜单/歌单解析导入、真实 `dfid` 注册与无状态 32 位 `hash` 播放解析/KRC 歌词/`1080×1080` 超清封面/评论反查、发现页 0ms 歌单元信息透传与私人漫游电台生命周期、扫码/Cookie 登录与旧版宿主 `boundPlatformId` 隔离校验、概念版 VIP 签到/红心拦截 Toast/本地歌单真实曲目数探测、听歌等级秒数回传与 5 个 AI 工具，以及 12h 主动续期、`20018` 被动恢复、不可恢复过期自动弹出重登窗口与原地恢复、权限拒绝中文 Toast 指引与脱敏日志校验）；并通过本仓库 `npm test` 静态索引校验。
+- **制品摘要（SHA-256）**：`2ec5882ca91190e063e249493e57694cb7a3adf53ddb74003f3764b1969a7768`（`1,189,803` bytes，`codeDigest: sha256:f1be5b91c636dc729d797f110df3ad277252914f95ef6633a74fef50f36b4b52`）。
+- **已执行验证**：在 Node.js 22 环境下通过 `npm run check:compat`、`npm run typecheck`、`npm run build`、`npm run validate` 及 `npm test`（10 项沙盒契约、回归与真实接口联调测试全部通过，覆盖 `kg` 标识与条件挂载、KRC XOR+Zlib 逐字/译文/罗马音解密与转换导出、真实曲库搜索/四分类联想/热搜、6 大维度分类广场/50+ 官方榜单/歌单解析导入、真实 `dfid` 注册与无状态 32 位 `hash` 播放解析/KRC 歌词/`1080×1080` 超清封面/评论反查、发现页 0ms 歌单元信息透传与私人漫游电台生命周期、纯 JS 无 DOM 二维码编码扫码/Cookie 登录与旧版宿主 `boundPlatformId` 隔离校验、概念版 VIP 签到/红心拦截 Toast/本地歌单真实曲目数探测、听歌等级秒数回传与 5 个 AI 工具，以及 12h 主动续期、`20018` 被动恢复、不可恢复过期自动弹出重登窗口与原地恢复、权限拒绝中文 Toast 指引与脱敏日志校验）；并在无头 Chrome + 澜音 `component-view` ShadowRoot 宿主模拟器下完成亮/暗双主题、`720px`–`1440px` 11 组多视口 0px 横向溢出与全流程 UI 交互验收，且通过本仓库 `npm test` 静态索引校验。
 - **未覆盖范围**：CI 仅执行静态制品与索引校验；真实会员账号扫码登录与蝰蛇母带授权依赖用户在目标桌面端使用个人账号验收。
 - **作者与许可**：作者 `CeruMusic` · `MIT` 许可证 · 第三方开源声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 - **源码与问题反馈**：[timeshiftsauce/ceru-kugou-account](https://github.com/timeshiftsauce/ceru-kugou-account)（Issues 反馈：`https://github.com/timeshiftsauce/ceru-kugou-account/issues`）。

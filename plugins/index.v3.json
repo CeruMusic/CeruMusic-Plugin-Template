@@ -18,7 +18,7 @@
       "entry": "plugin.js",
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/ceru.kugou-account/plugin.js",
-      "sha256": "dbd01ef7035cb854c56dda7c433d57286196cc6ce8ae919facd1aa2ef001ed71"
+      "sha256": "2ec5882ca91190e063e249493e57694cb7a3adf53ddb74003f3764b1969a7768"
     },
     {
       "id": "ceru.netease-account",
