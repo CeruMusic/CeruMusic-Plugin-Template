@@ -16,15 +16,15 @@
 ## 用户可见功能
 
 - **账号、自动续期、概念版 VIP 与重登引导**：未登录可直接搜索、浏览公共歌单/榜单并试听公开曲目；登录后解锁每日 30+ 首专属推荐、风格雷达、会员高音质、个人云盘、收藏歌单与听歌等级报告，并支持**概念版畅听 VIP 每日一键签到领取**。内置 **12h 主动阈值 + 30m 后台守护无感续期 + `20018` 被动无感恢复** 与旧版宿主退出重登 `boundPlatformId` 隔离兼容；当令牌不可恢复过期时自动弹出独立重新登录窗口并原地恢复会话（绝不静默降级、不锁死公共曲库），权限被拒绝时通过宿主原生 Toast 指引前往「设置 → 插件管理 → 酷狗音乐 → 权限管理」开启。
-- **8 档音质与个人音乐云盘**：支持 `128k` / `192k` / `320k` / `flac` / `hires` / `atmos`（蝰蛇全景声）/ `atmos_plus`（蝰蛇超清）/ `master`（蝰蛇母带）动态权益发现与自动降级解析；支持浏览并直连播放**个人音乐云盘**私藏曲目。
-- **KRC 逐字歌词、超清封面与歌曲评论**：内置 KRC XOR+Zlib 解密，还原逐字卡拉 OK 时间轴、多语言 Base64 内嵌中文翻译与逐字罗马音注音，同时向宿主注册 `.krc` 本地歌词解析与导出器；实现 `tracks.artworkHires` 超清封面零网络延迟改写（`1080×1080`）及无状态 32 位 `hash` 反查热门/最新评论。
-- **红心/歌单双向同步与听歌等级时长回传**：支持点红心实时同步至酷狗「我喜欢」（原生 Toast + 自回声过滤 + 限流保护）、本地与酷狗自建歌单双向同步；播放时自动同步云端播放历史并向官方听歌等级接口实时回传增量秒数（可在插件设置中关闭），在「听歌报告」查看今日时长、听歌等级、常听排行与跨重启持久化的最近播放。
-- **前台活跃页自动刷新、触底加载与原生 Toast 交互**：全量采用宿主原生 Toast 反馈与结构化脱敏日志；支持前台可见时静默轮询刷新曲库与听歌报告、歌单与云盘曲目触底自动无限加载、ShadowRoot `contain: inline-size` 防横向溢出、悬停预取（90s SWR 共享缓存）、毛玻璃右键快捷菜单，以及歌单/歌手/专辑二级页 0ms 元信息即时推入与父级滚动位置还原。
+- **8 档音质与个人音乐云盘**：支持 `128k` / `192k` / `320k` / `flac` / `hires` / `atmos`（蝰蛇全景声）/ `atmos_plus`（全景增强）/ `master`（蝰蛇超清母带 192kHz/24bit）批量动态权益富化、静默低码率 MP3 降级拦截与多通道（`/v6/priv_url` + 标准版/概念版 `/v5/url`）级联解析；支持浏览并直连播放**个人音乐云盘**私藏曲目。
+- **KRC 逐字歌词、超清封面与歌曲评论**：内置 KRC XOR+Zlib 解密，还原逐字卡拉 OK 时间轴、多语言 Base64 内嵌中文翻译与逐字罗马音注音，同时向宿主注册 `.krc` 本地歌词解析与导出器；实现 `tracks.artworkHires` 超清封面零网络延迟改写（`1080×1080`）及无状态 32 位 `hash` 反查热门/最新评论与所属专辑。
+- **红心/歌单双向同步与听歌等级时长回传**：支持点红心实时同步至酷狗「我喜欢」（原生 Toast + 自回声过滤 + 限流保护）、本地与酷狗自建歌单双向同步及纯 JS RSA 自建歌单管理；播放时自动同步云端播放历史并向官方听歌等级接口实时回传增量秒数（可在插件设置中关闭），在「听歌报告」查看今日时长、听歌等级、常听排行与跨重启持久化的最近播放。
+- **前台活跃页自动刷新、触底加载与原生 Toast 交互**：全量采用宿主原生 Toast 反馈与全链路结构化脱敏日志；支持前台可见时静默轮询刷新曲库与听歌报告、歌单与云盘曲目触底自动无限加载、ShadowRoot `contain: inline-size` 防横向溢出、悬停预取（90s SWR 共享缓存）、毛玻璃右键快捷菜单，以及歌单/歌手/专辑二级页 0ms 元信息即时推入与父级滚动位置还原。
 
 ## 权限、网络与凭据说明
 
 - **请求权限**：
-  - `network.request`（`kg.network`）：访问 `gateway.kugou.com`、`openapicdn.kugou.com`、`openapi.kugou.com`、`complexsearch.kugou.com`、`searchtip.kugou.com`、`msearch.kugou.com`、`tracker.kugou.com`、`trackercdn.kugou.com`、`lyrics.kugou.com`、`login-user.kugou.com`、`userservice.kugou.com`、`userinfo.user.kugou.com`、`everydayrec.service.kugou.com`、`listen.service.kugou.com`、`mcloudservice.kugou.com`、`imge.kugou.com` 等官方曲库与音频流节点。
+  - `network.request`（`kg.network`）：访问 `gateway.kugou.com`、`openapicdn.kugou.com`、`openapi.kugou.com`、`mobilecdn.kugou.com`、`complexsearch.kugou.com`、`searchtip.kugou.com`、`msearch.kugou.com`、`tracker.kugou.com`、`trackercdn.kugou.com`、`lyrics.kugou.com`、`login-user.kugou.com`、`userservice.kugou.com`、`userinfo.user.kugou.com`、`everydayrec.service.kugou.com`、`listen.service.kugou.com`、`mcloudservice.kugou.com`、`imge.kugou.com` 等官方曲库与音频流节点。
   - `credentials.use`（`kg.credential`）：仅限向酷狗官方网关与账号中心附加宿主账号保险箱中的所选账号凭据。
   - `player.control` / `player.read`（`kg.player.control` / `kg.player.read`）：发起推荐与私人 FM/漫游电台播放，读取播放进度用于电台自动续歌和听歌等级时长回传。
   - `library.read` / `library.write` / `library.delete` / `library.intercept`（可选权限）：用于红心实时拦截同步及澜音歌单与酷狗自建歌单双向同步。
@@ -40,8 +40,8 @@
 
 ## 验证记录与反馈
 
-- **制品摘要（SHA-256）**：`2ec5882ca91190e063e249493e57694cb7a3adf53ddb74003f3764b1969a7768`（`1,189,803` bytes，`codeDigest: sha256:f1be5b91c636dc729d797f110df3ad277252914f95ef6633a74fef50f36b4b52`）。
-- **已执行验证**：在 Node.js 22 环境下通过 `npm run check:compat`、`npm run typecheck`、`npm run build`、`npm run validate` 及 `npm test`（10 项沙盒契约、回归与真实接口联调测试全部通过，覆盖 `kg` 标识与条件挂载、KRC XOR+Zlib 逐字/译文/罗马音解密与转换导出、真实曲库搜索/四分类联想/热搜、6 大维度分类广场/50+ 官方榜单/歌单解析导入、真实 `dfid` 注册与无状态 32 位 `hash` 播放解析/KRC 歌词/`1080×1080` 超清封面/评论反查、发现页 0ms 歌单元信息透传与私人漫游电台生命周期、纯 JS 无 DOM 二维码编码扫码/Cookie 登录与旧版宿主 `boundPlatformId` 隔离校验、概念版 VIP 签到/红心拦截 Toast/本地歌单真实曲目数探测、听歌等级秒数回传与 5 个 AI 工具，以及 12h 主动续期、`20018` 被动恢复、不可恢复过期自动弹出重登窗口与原地恢复、权限拒绝中文 Toast 指引与脱敏日志校验）；并在无头 Chrome + 澜音 `component-view` ShadowRoot 宿主模拟器下完成亮/暗双主题、`720px`–`1440px` 11 组多视口 0px 横向溢出与全流程 UI 交互验收，且通过本仓库 `npm test` 静态索引校验。
-- **未覆盖范围**：CI 仅执行静态制品与索引校验；真实会员账号扫码登录与蝰蛇母带授权依赖用户在目标桌面端使用个人账号验收。
+- **制品摘要（SHA-256）**：`fcecfd67417e6a9c3a27debf1b8287576ab98b258fc5b1730958a6a86d18d843`（`1,227,726` bytes，`codeDigest: sha256:cab661ef6a96c3eba5552c95368aae93388f9c4c118649fec2fc221989b7a1d5`）。
+- **已执行验证**：在 Node.js 22 环境下通过 `npm run check:compat`、`npm run typecheck`、`npm run build`、`npm run validate` 及 `npm test`（11 项沙盒契约、回归与真实接口联调测试全部通过，覆盖 `kg` 标识与条件挂载、KRC XOR+Zlib 逐字/译文/罗马音解密与转换导出、真实曲库搜索 `viper_clear` 192kHz/24bit 母带与全景声音质富化/四分类联想/热搜、6 大维度分类广场/50+ 官方榜单/公开歌单分页与导入、纯 JS `BigInt` RSA 真实 `dfid` 注册与无状态 32 位 `hash` 播放解析/KRC 歌词/`1080×1080` 超清封面/评论与专辑反查、发现页 0ms 歌单元信息透传与私人漫游电台生命周期、纯 JS 无 DOM 二维码编码扫码/Cookie 登录与旧版宿主 `boundPlatformId` 隔离校验、概念版 VIP 签到/红心拦截 Toast/本地歌单真实曲目数探测、听歌等级秒数回传与 5 个 AI 工具、12h 主动续期/`20018` 被动恢复/不可恢复过期重登窗口/权限拒绝 Toast 指引，以及纯 JS `EME-PKCS1-v1_5` 自建歌单删除、云盘单块 UTF-8 同构 AES 双向加解密、歌手与专辑 KMR `audio_name` 真实歌名与时长解析、母带静默 MP3 降级拦截及全链路结构化脱敏日志校验）；并在无头 Chrome + 澜音 `component-view` ShadowRoot 宿主模拟器下完成亮/暗双主题、`720px`–`1440px` 11 组多视口 0px 横向溢出与全流程 UI 交互验收，且通过本仓库 `npm test` 静态索引校验。
+- **未覆盖范围**：CI 仅执行静态制品与索引校验；真实会员账号扫码登录与蝰蛇超清母带授权依赖用户在目标桌面端使用个人账号验收。
 - **作者与许可**：作者 `CeruMusic` · `MIT` 许可证 · 第三方开源声明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 - **源码与问题反馈**：[timeshiftsauce/ceru-kugou-account](https://github.com/timeshiftsauce/ceru-kugou-account)（Issues 反馈：`https://github.com/timeshiftsauce/ceru-kugou-account/issues`）。

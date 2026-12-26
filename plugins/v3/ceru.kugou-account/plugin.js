@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "ceru.kugou-account",
   name: "酷狗音乐",
-  version: "1.0.0",
+  version: "1.0.1",
   author: "CeruMusic",
   license: "MIT",
   description: "澜音 v3 酷狗音乐全功能插件（音源 ID: kg）：支持酷狗/微信扫码与 Cookie 登录自动续期、概念版畅听 VIP 签到、Apple Music 风格「现在就听」推荐与私人 FM/相似漫游电台、6 大维度歌单分类广场、排行榜、搜索与分类联想、8 档音质（含蝰蛇全景声/蝰蛇超清/蝰蛇母带）与个人音乐云盘播放、KRC 逐字歌词/译文/罗马音、超清封面、热门/最新评论、红心与歌单双向同步、听歌等级与时长回传报告、歌手/专辑中心及小酱 AI 扩展工具。",
@@ -555,7 +555,15 @@ exports.manifest = {
         reason: "使用所选登录账号凭据访问酷狗音乐个人歌单、音乐云盘、每日推荐、听歌报告及会员高音质曲库",
         scope: {
           origins: [
-            "https://gateway.kugou.com"
+            "https://gateway.kugou.com",
+            "https://mcloudservice.kugou.com",
+            "https://userservice.kugou.com",
+            "https://login-user.kugou.com",
+            "https://kugouvip.kugou.com",
+            "https://listenservice.kugou.com",
+            "https://openapi.kugou.com",
+            "https://trackercdn.kugou.com",
+            "https://tracker.kugou.com"
           ]
         }
       },
@@ -11436,8 +11444,8 @@ const __ceru_entry = (() => {
     flac: "flac",
     hires: "high",
     atmos: "viper_atmos",
-    atmos_plus: "viper_clear",
-    master: "viper_tape"
+    atmos_plus: "viper_atmos",
+    master: "viper_clear"
   };
   var KG_TO_QUALITY = {
     "128": "128k",
@@ -11446,8 +11454,11 @@ const __ceru_entry = (() => {
     flac: "flac",
     high: "hires",
     viper_atmos: "atmos",
-    viper_clear: "atmos_plus",
-    viper_tape: "master",
+    viper_surround: "atmos_plus",
+    magic_atmos: "atmos_plus",
+    dolby: "atmos_plus",
+    viper_clear: "master",
+    viper_master: "master",
     super: "master"
   };
   var KG_APPID = 1005;
@@ -11468,6 +11479,7 @@ const __ceru_entry = (() => {
   var KG_LISTEN_BASE = "https://listenservice.kugou.com";
   var KG_IMAGE_BASE = "https://expendablekmr.kugou.com";
   var KG_RELATED_BASE = "https://listkmrp3cdnretry.kugou.com";
+  var KG_MOBILECDN_BASE = "http://mobilecdn.kugou.com";
   var KG_ANDROID_SALT = "OIlwieks28dk2k092lksi2UIkp";
   var KG_CONCEPT_SALT = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA";
   var KG_WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
@@ -11479,8 +11491,6 @@ const __ceru_entry = (() => {
   var KG_FM_UINFO_KEY = "269b560a2955ee7c8aeeeefaafe136da";
   var KG_FM_UINFO_IV = "6a74a4b145d6a017";
   var KG_ANDROID_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
-  var PUBLIC_RSA_KEY = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJX51HBNnEl5HXqTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOGOqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WLFxwAtRQIDAQAB\n-----END PUBLIC KEY-----";
-  var PUBLIC_LITE_RSA_KEY = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBbbBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzIY41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBszvb3QiwIDAQAB\n-----END PUBLIC KEY-----";
 
   // node_modules/fflate/esm/browser.js
   var u8 = Uint8Array;
@@ -12263,51 +12273,6 @@ const __ceru_entry = (() => {
   var createCipheriv = (mode, key, iv) => cipher(mode, key, iv, false);
   var createDecipheriv = (mode, key, iv) => cipher(mode, key, iv, true);
   var randomBytes = (size) => import_buffer.Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(size)));
-  var constants = { RSA_NO_PADDING: 3 };
-  function publicEncrypt(options, value) {
-    if (options.padding !== constants.RSA_NO_PADDING)
-      throw new Error("Unsupported RSA padding");
-    const der = import_buffer.Buffer.from(options.key.replace(/-----[^-]+-----|\s/g, ""), "base64");
-    let offset = 0;
-    function tlv() {
-      const tag = der[offset++];
-      let length = der[offset++];
-      if (length & 128) {
-        let count = length & 127;
-        length = 0;
-        while (count--)
-          length = length * 256 + der[offset++];
-      }
-      const start = offset;
-      offset += length;
-      if (offset > der.length)
-        throw new Error("Invalid RSA key");
-      return { tag, start, end: offset };
-    }
-    const outer = tlv();
-    offset = outer.start;
-    tlv();
-    const bits2 = tlv();
-    offset = bits2.start + 1;
-    const sequence = tlv();
-    offset = sequence.start;
-    const modulus = tlv();
-    const exponent = tlv();
-    const n = BigInt("0x" + der.subarray(modulus.start, modulus.end).toString("hex"));
-    let e = BigInt("0x" + der.subarray(exponent.start, exponent.end).toString("hex"));
-    let base = BigInt("0x" + import_buffer.Buffer.from(value).toString("hex"));
-    let result = 1n;
-    if (base >= n)
-      throw new Error("RSA input exceeds modulus");
-    while (e) {
-      if (e & 1n)
-        result = result * base % n;
-      base = base * base % n;
-      e >>= 1n;
-    }
-    const size = Math.ceil(n.toString(16).length / 2);
-    return import_buffer.Buffer.from(result.toString(16).padStart(size * 2, "0"), "hex");
-  }
 
   // src/crypto/kugouCrypto.ts
   var textEncoder = new TextEncoder();
@@ -12349,6 +12314,17 @@ const __ceru_entry = (() => {
       out[i2] = binary.charCodeAt(i2) & 255;
     }
     return out;
+  }
+  function toUint8Bytes(raw) {
+    if (!raw) return new Uint8Array(0);
+    if (raw instanceof Uint8Array) return raw;
+    if (ArrayBuffer.isView(raw)) {
+      return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    }
+    if (raw instanceof ArrayBuffer || Object.prototype.toString.call(raw) === "[object ArrayBuffer]") {
+      return new Uint8Array(raw);
+    }
+    return new Uint8Array(0);
   }
   function md5Hex(input) {
     return String(createHash("md5").update(input).digest("hex")).toLowerCase();
@@ -12476,6 +12452,191 @@ const __ceru_entry = (() => {
       return text2;
     }
   }
+  function decodeKgAesOrJsonBytes(bytes2, aesKey) {
+    if (!bytes2 || bytes2.length === 0) return null;
+    if (bytes2[0] === 123 || bytes2[0] === 91) {
+      try {
+        const plain = JSON.parse(bytesToUtf8(bytes2));
+        if (plain && typeof plain === "object") return plain;
+      } catch {
+      }
+    }
+    if (bytes2.length % 16 === 0) {
+      try {
+        const decrypted = playlistAesDecrypt(bytesToBase64(bytes2), aesKey);
+        if (decrypted && typeof decrypted === "object") return decrypted;
+      } catch {
+      }
+    }
+    const fallbackTxt = bytesToUtf8(bytes2).trim();
+    if (fallbackTxt.startsWith("{") || fallbackTxt.startsWith("[")) {
+      return JSON.parse(fallbackTxt);
+    }
+    throw new Error("Unable to decode KuGou binary payload");
+  }
+  var CLOUD_PAGE_UTF8_WIRE_KEYS = {
+    1: "kfgcaa",
+    2: "thzeaa",
+    3: "64bhaa",
+    4: "yoijaa",
+    5: "ah0kaa",
+    6: "tl7maa",
+    7: "prqpaa",
+    8: "0goraa",
+    9: "6wltaa",
+    10: "z7dwaa",
+    11: "5d8xaa",
+    12: "hrp0aa",
+    13: "0q71aa",
+    14: "tza4aa",
+    15: "xf16aa",
+    16: "pz69aa",
+    17: "wr6aba",
+    18: "wd2cba",
+    19: "uoffba",
+    20: "s2tiba",
+    21: "gdhjba",
+    22: "qehmba",
+    23: "4rtnba",
+    24: "6f1pba",
+    25: "1tntba",
+    26: "863tba",
+    27: "gzewba",
+    28: "habyba",
+    29: "aug0ba",
+    30: "90p2ba"
+  };
+  var cloudPageWireCache = /* @__PURE__ */ new Map();
+  function isStrictWireSafeUtf8(b) {
+    const n = b.length;
+    if (n === 0) return false;
+    if (b[0] <= 32 || b[0] === 123 || b[0] === 91 || b[n - 1] <= 32) return false;
+    let i2 = 0;
+    while (i2 < n) {
+      const c = b[i2];
+      if (c === 0) return false;
+      if (c <= 127) {
+        i2++;
+        continue;
+      }
+      if (c >= 194 && c <= 223) {
+        if (i2 + 1 >= n || (b[i2 + 1] & 192) !== 128) return false;
+        i2 += 2;
+        continue;
+      }
+      if (c === 224) {
+        if (i2 + 2 >= n || b[i2 + 1] < 160 || b[i2 + 1] > 191 || (b[i2 + 2] & 192) !== 128) return false;
+        i2 += 3;
+        continue;
+      }
+      if (c >= 225 && c <= 236 || c >= 238 && c <= 239) {
+        if (i2 + 2 >= n || (b[i2 + 1] & 192) !== 128 || (b[i2 + 2] & 192) !== 128) return false;
+        if (c === 239 && b[i2 + 1] === 187 && b[i2 + 2] === 191) return false;
+        i2 += 3;
+        continue;
+      }
+      if (c === 237) {
+        if (i2 + 2 >= n || b[i2 + 1] < 128 || b[i2 + 1] > 159 || (b[i2 + 2] & 192) !== 128) return false;
+        i2 += 3;
+        continue;
+      }
+      if (c === 240) {
+        if (i2 + 3 >= n || b[i2 + 1] < 144 || b[i2 + 1] > 191 || (b[i2 + 2] & 192) !== 128 || (b[i2 + 3] & 192) !== 128) {
+          return false;
+        }
+        i2 += 4;
+        continue;
+      }
+      if (c >= 241 && c <= 243) {
+        if (i2 + 3 >= n || (b[i2 + 1] & 192) !== 128 || (b[i2 + 2] & 192) !== 128 || (b[i2 + 3] & 192) !== 128) {
+          return false;
+        }
+        i2 += 4;
+        continue;
+      }
+      if (c === 244) {
+        if (i2 + 3 >= n || b[i2 + 1] < 128 || b[i2 + 1] > 143 || (b[i2 + 2] & 192) !== 128 || (b[i2 + 3] & 192) !== 128) {
+          return false;
+        }
+        i2 += 4;
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+  function encryptWith6CharKey(plainBytes, key) {
+    const digest = md5Hex(key);
+    const encKey = utf8ToBytes(digest.slice(0, 16));
+    const iv = utf8ToBytes(digest.slice(16, 32));
+    const cipher2 = createCipheriv("aes-128-cbc", encKey, iv);
+    const part1 = new Uint8Array(cipher2.update(plainBytes));
+    const part2 = new Uint8Array(cipher2.final());
+    const combined = new Uint8Array(part1.length + part2.length);
+    combined.set(part1, 0);
+    combined.set(part2, part1.length);
+    return combined;
+  }
+  function playlistAesEncryptCloudPage(page) {
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const hit = cloudPageWireCache.get(safePage);
+    if (hit) return hit;
+    const plainBytes = utf8ToBytes(`{"page":${safePage}}`);
+    const presetKey = CLOUD_PAGE_UTF8_WIRE_KEYS[safePage];
+    if (presetKey) {
+      const out = encryptWith6CharKey(plainBytes, presetKey);
+      if (isStrictWireSafeUtf8(out)) {
+        const utf8Body = bytesToUtf8(out);
+        const entry = { key: presetKey, utf8Body };
+        cloudPageWireCache.set(safePage, entry);
+        return entry;
+      }
+    }
+    const alpha = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let n = safePage * 100003;
+    for (let attempt = 0; attempt < 15e4; attempt++) {
+      n++;
+      let x2 = n;
+      let k = "";
+      for (let i2 = 0; i2 < 6; i2++) {
+        k += alpha[x2 % 36];
+        x2 = Math.floor(x2 / 36);
+      }
+      const out = encryptWith6CharKey(plainBytes, k);
+      if (isStrictWireSafeUtf8(out)) {
+        const utf8Body = bytesToUtf8(out);
+        const rt = utf8ToBytes(utf8Body);
+        if (rt.length === out.length) {
+          const entry = { key: k, utf8Body };
+          cloudPageWireCache.set(safePage, entry);
+          return entry;
+        }
+      }
+    }
+    throw new Error("Failed to derive wire-safe UTF-8 AES block for cloud page");
+  }
+  var RSA_MAIN_MODULUS = BigInt(
+    "0xc8006ed03842d2628209bd314984ca5ed6cfe06e30c95f9d4704d9c49791d7a935ba950ecb0bc8ebf5f5994f0bac927a7eb151b3c1de343303fa539c83136eccfd7d7e511e2dbce18eaa9f784c9b50d443e75865979e0a5e216e46c684066a8d6b998580bbaa22d73f5790286bb14742e83244e44db6d707ffe162c5c7002d45"
+  );
+  var RSA_LITE_MODULUS = BigInt(
+    "0xc40a2d0da76511f3bb1cc2bbd3afbd8bea83b4d6b05b6c13eb8920c53f1af7679b32ba0d0edb843240ef1b836efed3ee240734c14c1399fd6594d16af22f52525d14d72e0155c6dcc8638d4f7bb94f3a0b1f4c29f991972f2a160a25eb0a9e724336be7f69bbd319ffab1c6dd8470b021dc434f3faba89f4a2a01b33bdbdd08b"
+  );
+  var RSA_PUBLIC_EXPONENT = 0x10001n;
+  function rsaModPow1024Hex(block128, useLiteKey) {
+    const n = useLiteKey ? RSA_LITE_MODULUS : RSA_MAIN_MODULUS;
+    let base = BigInt("0x" + bytesToHex(block128));
+    if (base >= n) {
+      throw new Error("RSA input block exceeds 1024-bit modulus");
+    }
+    let exp = RSA_PUBLIC_EXPONENT;
+    let result = 1n;
+    while (exp > 0n) {
+      if (exp & 1n) result = result * base % n;
+      exp >>= 1n;
+      base = base * base % n;
+    }
+    return result.toString(16).padStart(256, "0");
+  }
   function rsaRawEncryptHex(payload, useLiteKey = false) {
     const text2 = typeof payload === "string" ? payload : JSON.stringify(payload);
     const raw = utf8ToBytes(text2);
@@ -12485,22 +12646,32 @@ const __ceru_entry = (() => {
     }
     const padded = new Uint8Array(keyLen);
     padded.set(raw, 0);
-    const encrypted = publicEncrypt(
-      {
-        key: useLiteKey ? PUBLIC_LITE_RSA_KEY : PUBLIC_RSA_KEY,
-        padding: constants.RSA_NO_PADDING
-      },
-      padded
-    );
-    return bytesToHex(new Uint8Array(encrypted));
+    return rsaModPow1024Hex(padded, useLiteKey);
   }
   function rsaPkcs1EncryptHex(payload, useLiteKey = false) {
     const text2 = typeof payload === "string" ? payload : JSON.stringify(payload);
-    const encrypted = publicEncrypt(
-      useLiteKey ? PUBLIC_LITE_RSA_KEY : PUBLIC_RSA_KEY,
-      utf8ToBytes(text2)
-    );
-    return bytesToHex(new Uint8Array(encrypted));
+    const raw = utf8ToBytes(text2);
+    const keyLen = 128;
+    if (raw.length > keyLen - 11) {
+      throw new Error(`PKCS#1 v1.5 RSA payload exceeds ${keyLen - 11}-byte limit (got ${raw.length})`);
+    }
+    const block = new Uint8Array(keyLen);
+    block[0] = 0;
+    block[1] = 2;
+    const psLen = keyLen - 3 - raw.length;
+    let filled = 0;
+    while (filled < psLen) {
+      const rnd = new Uint8Array(randomBytes(Math.max(16, psLen - filled + 8)));
+      for (let i2 = 0; i2 < rnd.length && filled < psLen; i2++) {
+        if (rnd[i2] !== 0) {
+          block[2 + filled] = rnd[i2];
+          filled++;
+        }
+      }
+    }
+    block[2 + psLen] = 0;
+    block.set(raw, 3 + psLen);
+    return rsaModPow1024Hex(block, useLiteKey);
   }
   function buildFmUInfo(token) {
     if (!token) return "";
@@ -12879,11 +13050,35 @@ const __ceru_entry = (() => {
       this.upstreamCode = upstreamCode;
     }
   };
-  var STORAGE_DEVICE_IDS_KEY = "kg.deviceIds.v1";
+  var STORAGE_DEVICE_IDS_KEY = "kg.deviceIds.v2";
   var PERMISSION_TOAST_COOLDOWN_MS = 15e3;
   var CREDENTIAL_AUTH_ERROR_RE = /未授权此来源使用账号凭据|账号授权已撤销|此功能尚未获得授权/;
-  var AUTH_EXPIRED_CODES = /* @__PURE__ */ new Set([10011, 20014, 20015, 20018, 20019, 20020, 30001, 30002, 401]);
+  var AUTH_EXPIRED_CODES = /* @__PURE__ */ new Set([10011, 20006, 20014, 20015, 20018, 20019, 20020, 30001, 30002, 401]);
   var AUTH_EXPIRED_MSG_RE = /token.*(过期|失效|无效|错误|expired|invalid)|登录(已)?(过期|失效)|重新登录/i;
+  var SENSITIVE_META_KEY_RE = /^(?:token|vip_?token|t1|cookie|rawcookie|authorization|secret|password|p|qrcode)$/i;
+  function sanitizeLogMeta(meta) {
+    if (!meta || typeof meta !== "object") return void 0;
+    const out = {};
+    for (const [k, v] of Object.entries(meta)) {
+      if (v === void 0) continue;
+      if (SENSITIVE_META_KEY_RE.test(k)) {
+        out[k] = "[redacted]";
+        continue;
+      }
+      if (typeof v === "string") {
+        out[k] = v.replace(/(token|vip_token|t1)=([^;&\s]{4})[^;&\s]*/gi, "$1=$2***").slice(0, 500);
+      } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
+        out[k] = v;
+      } else {
+        try {
+          out[k] = JSON.stringify(v).slice(0, 500);
+        } catch {
+          out[k] = String(v).slice(0, 300);
+        }
+      }
+    }
+    return Object.keys(out).length > 0 ? out : void 0;
+  }
   function parseCookieString(cookieHeader) {
     const jar = {};
     if (!cookieHeader) return jar;
@@ -12924,7 +13119,8 @@ const __ceru_entry = (() => {
         dfid: "-",
         dev: randomAlphaNum(10).toUpperCase(),
         mac: generateMac(),
-        registeredAt: 0
+        registeredAt: 0,
+        dfidVerified: false
       };
     }
     ctx;
@@ -12933,7 +13129,12 @@ const __ceru_entry = (() => {
     dfidTask = null;
     lastPermissionToastAt = /* @__PURE__ */ new Map();
     log(level, message, meta) {
-      this.ctx.log?.[level]?.(message, meta);
+      const safeMeta = sanitizeLogMeta(meta);
+      if (safeMeta) {
+        this.ctx.log?.[level]?.(message, safeMeta);
+      } else {
+        this.ctx.log?.[level]?.(message);
+      }
     }
     async ensureLoaded() {
       if (this.loaded) return this.device;
@@ -12947,7 +13148,8 @@ const __ceru_entry = (() => {
             dfid: typeof saved.dfid === "string" && saved.dfid ? saved.dfid : "-",
             dev: typeof saved.dev === "string" && saved.dev ? saved.dev : randomAlphaNum(10).toUpperCase(),
             mac: typeof saved.mac === "string" && saved.mac ? saved.mac : generateMac(),
-            registeredAt: Number(saved.registeredAt) || 0
+            registeredAt: Number(saved.registeredAt) || 0,
+            dfidVerified: Boolean(saved.dfidVerified)
           };
           return this.device;
         }
@@ -13003,12 +13205,15 @@ const __ceru_entry = (() => {
     }
     /**
      * Registers a real KuGou `dfid` via `https://userservice.kugou.com/risk/v3/r_register_dev`.
-     * Falls back to a deterministic 24-char alphanumeric `dfid` if offline or mocked in sandbox tests.
+     * Automatically retries registration if an unverified fallback `dfid` was temporarily used offline.
      */
     async ensureDfid(operation) {
       await this.ensureLoaded();
       const ageMs = Date.now() - (this.device.registeredAt || 0);
-      if (this.device.dfid && this.device.dfid !== "-" && ageMs < 7 * 24 * 36e5) {
+      if (this.device.dfid && this.device.dfid !== "-" && this.device.dfidVerified && ageMs < 7 * 24 * 36e5) {
+        return this.device.dfid;
+      }
+      if (this.device.dfid && this.device.dfid !== "-" && !this.device.dfidVerified && ageMs < 6e4) {
         return this.device.dfid;
       }
       if (this.dfidTask) return this.dfidTask;
@@ -13047,47 +13252,68 @@ const __ceru_entry = (() => {
             temperature: false,
             temperatureValue: ""
           };
-          const aes = playlistAesEncrypt(payload);
-          const p = rsaPkcs1EncryptHex({ aes: aes.key, uid: 0, token: "" });
-          const res = await this.request({
-            baseURL: KG_USERSERVICE_BASE,
-            path: "/risk/v3/r_register_dev",
-            method: "POST",
-            params: { part: 1, platid: 1, p },
-            data: aes.str,
-            encryptType: "android",
-            responseMode: "arraybuffer",
-            operation,
-            skipDfidBootstrap: true,
-            silentPermission: true,
-            timeoutMs: 4500
-          });
-          const bytes2 = res instanceof ArrayBuffer ? new Uint8Array(res) : new Uint8Array(0);
-          if (bytes2.length > 0) {
-            const decoded = playlistAesDecrypt(bytesToBase64(bytes2), aes.key);
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (attempt > 0) {
+              await new Promise((resolve) => {
+                const t = setTimeout(resolve, 1050);
+                t.unref?.();
+              });
+              if (operation?.signal?.aborted) break;
+            }
+            const aes = playlistAesEncrypt(payload);
+            const p = rsaPkcs1EncryptHex({ aes: aes.key, uid: 0, token: "" });
+            const res = await this.request({
+              baseURL: KG_USERSERVICE_BASE,
+              path: "/risk/v3/r_register_dev",
+              method: "POST",
+              params: { part: 1, platid: 1, p },
+              headers: { "Content-Type": "text/plain; charset=utf-8" },
+              data: aes.str,
+              encryptType: "android",
+              responseMode: "arraybuffer",
+              operation,
+              skipDfidBootstrap: true,
+              silentPermission: true,
+              timeoutMs: 5e3
+            });
+            const bytes2 = toUint8Bytes(res);
+            if (bytes2.length === 0) break;
+            const decoded = decodeKgAesOrJsonBytes(bytes2, aes.key);
             const registeredDfid = String(decoded?.data?.dfid || "").trim();
             if (registeredDfid && registeredDfid !== "-") {
               this.device = {
                 ...this.device,
                 dfid: registeredDfid,
-                registeredAt: Date.now()
+                registeredAt: Date.now(),
+                dfidVerified: true
               };
               await this.ctx.storage.set(STORAGE_DEVICE_IDS_KEY, this.device).catch(() => {
               });
-              this.log("debug", "[client] 已完成酷狗设备 dfid 注册", { dfidLen: registeredDfid.length });
+              this.log("info", "[device] 已向酷狗网关完成真实设备指纹 dfid 注册", {
+                dfidPrefix: registeredDfid.slice(0, 6),
+                midPrefix: this.device.mid.slice(0, 6),
+                attempt: attempt + 1
+              });
               return registeredDfid;
             }
+            if (!Array.isArray(decoded?.data)) break;
           }
-        } catch {
+        } catch (err2) {
+          this.log("warn", "[device] 酷狗设备 dfid 在线注册未成功，暂时使用本地临时标识", {
+            message: err2 instanceof Error ? err2.message : String(err2)
+          });
         }
         if (!this.device.dfid || this.device.dfid === "-") {
           this.device = {
             ...this.device,
             dfid: randomAlphaNum(24),
-            registeredAt: Date.now()
+            registeredAt: Date.now(),
+            dfidVerified: false
           };
           await this.ctx.storage.set(STORAGE_DEVICE_IDS_KEY, this.device).catch(() => {
           });
+        } else {
+          this.device.registeredAt = Date.now();
         }
         return this.device.dfid;
       })().finally(() => {
@@ -13149,14 +13375,18 @@ const __ceru_entry = (() => {
       }
       let bodyPayload;
       let bodyForSign = "";
+      let isJsonBody = false;
       if (options.data instanceof Uint8Array) {
         bodyPayload = options.data;
       } else if (typeof options.data === "string") {
         bodyPayload = options.data;
         bodyForSign = options.data;
+        const trimmedBody = options.data.trim();
+        isJsonBody = trimmedBody.startsWith("{") || trimmedBody.startsWith("[");
       } else if (options.data !== void 0) {
         bodyPayload = JSON.stringify(options.data);
         bodyForSign = bodyPayload;
+        isJsonBody = true;
       }
       if (encryptType !== "none" && !params.signature) {
         if (encryptType === "web") {
@@ -13175,6 +13405,10 @@ const __ceru_entry = (() => {
       });
       const sep = options.path.includes("?") ? "&" : "?";
       const fullUrl = queryPairs.length > 0 ? `${baseURL}${options.path}${sep}${queryPairs.join("&")}` : `${baseURL}${options.path}`;
+      const displayPath = options.path.split("?")[0];
+      const hasExplicitContentType = Boolean(
+        options.headers?.["Content-Type"] || options.headers?.["content-type"]
+      );
       const headers = options.clearDefaultHeaders ? { ...options.headers || {} } : {
         "User-Agent": KG_ANDROID_UA,
         dfid,
@@ -13185,7 +13419,9 @@ const __ceru_entry = (() => {
         "kg-rec": "1",
         "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
         ...options.router ? { "x-router": options.router } : {},
-        ...bodyPayload !== void 0 && !(bodyPayload instanceof Uint8Array) && !options.headers?.["Content-Type"] && !options.headers?.["content-type"] ? { "Content-Type": "application/json; charset=utf-8" } : {},
+        ...bodyPayload instanceof Uint8Array && !hasExplicitContentType ? { "Content-Type": "application/octet-stream" } : bodyPayload !== void 0 && !hasExplicitContentType ? {
+          "Content-Type": isJsonBody ? "application/json; charset=utf-8" : "text/plain; charset=utf-8"
+        } : {},
         ...options.headers || {}
       };
       const canAttachVault = Boolean(options.credential) && baseURL === KG_GATEWAY_BASE && !options.session?.cookieOverridden;
@@ -13199,7 +13435,6 @@ const __ceru_entry = (() => {
       };
       const startedAt = Date.now();
       const isBinaryResp = options.responseMode === "arraybuffer";
-      const stringBody = bodyPayload instanceof Uint8Array ? bytesToBase64(bodyPayload) : typeof bodyPayload === "string" ? bodyPayload : void 0;
       let resp;
       try {
         resp = await this.ctx.http.request({
@@ -13207,7 +13442,8 @@ const __ceru_entry = (() => {
           url: fullUrl,
           method,
           headers,
-          ...method !== "GET" && stringBody !== void 0 ? { body: stringBody } : {},
+          // Preserve raw `Uint8Array` binary bodies (e.g. `mcloudservice.kugou.com/v1/get_list`) across worker IPC!
+          ...method !== "GET" && bodyPayload !== void 0 ? { body: bodyPayload } : {},
           ...canAttachVault && options.credential ? { credential: options.credential } : {},
           ...isBinaryResp ? { responseType: "arraybuffer" } : {},
           timeoutMs: options.timeoutMs ?? 12e3,
@@ -13222,15 +13458,29 @@ const __ceru_entry = (() => {
           const permMsg = options.silentPermission ? this.formatPermissionMessage(PERMISSION_KEYS.CREDENTIAL, options.permissionContext) : this.notifyPermissionMissing(PERMISSION_KEYS.CREDENTIAL, options.permissionContext);
           throw new KgApiError("PERMISSION_DENIED", permMsg);
         }
-        this.log("warn", "[http] 酷狗接口请求异常", {
-          path: options.path,
+        this.log("error", `[http] ${method} ${displayPath} 请求失败`, {
+          baseURL,
           router: options.router || "",
           elapsedMs: Date.now() - startedAt,
           message: msg
         });
         throw new KgApiError("NETWORK_ERROR", `网络请求失败: ${msg}`);
       }
+      const elapsedMs = Date.now() - startedAt;
+      if (resp.status >= 400) {
+        this.log("warn", `[http] ${method} ${displayPath} 返回非 2xx 状态 (${resp.status})`, {
+          baseURL,
+          router: options.router || "",
+          httpStatus: resp.status,
+          elapsedMs
+        });
+      }
       if (options.responseMode === "arraybuffer") {
+        const byteLen = toUint8Bytes(resp.body).byteLength;
+        this.log("debug", `[http] ${method} ${displayPath} -> ${resp.status} (${byteLen}B, ${elapsedMs}ms)`, {
+          baseURL,
+          router: options.router || ""
+        });
         return resp.body;
       }
       const rawText = typeof resp.body === "string" ? resp.body : JSON.stringify(resp.body ?? {});
@@ -13241,28 +13491,38 @@ const __ceru_entry = (() => {
       try {
         parsed = typeof resp.body === "object" && resp.body !== null ? resp.body : JSON.parse(rawText);
       } catch {
+        this.log("error", `[http] ${method} ${displayPath} 返回非 JSON 响应`, {
+          baseURL,
+          router: options.router || "",
+          httpStatus: resp.status,
+          preview: rawText.slice(0, 160),
+          elapsedMs
+        });
         throw new KgApiError("NETWORK_ERROR", `酷狗接口返回非 JSON 响应 (${resp.status})`);
       }
       const errCode = Number(parsed?.error_code ?? parsed?.errcode ?? parsed?.err_code ?? 0);
       const errMsg = String(parsed?.error_msg || parsed?.errmsg || parsed?.error || parsed?.msg || "");
       if (errCode !== 0 && !(options.allowErrorCodes || []).includes(errCode)) {
         if (AUTH_EXPIRED_CODES.has(errCode) || AUTH_EXPIRED_MSG_RE.test(errMsg)) {
-          this.log("warn", "[http] 酷狗接口返回登录态失效错误码", {
-            path: options.path,
+          this.log("warn", `[http] ${method} ${displayPath} 登录态失效 (errCode=${errCode})`, {
             router: options.router || "",
             errCode,
-            elapsedMs: Date.now() - startedAt
+            errMsg,
+            elapsedMs
           });
           throw new KgApiError("AUTH_EXPIRED", errMsg || `酷狗音乐登录状态已过期 (错误码 ${errCode})`, errCode);
         }
-        if (errCode === 20028 || /频繁|验证|rate|limit/i.test(errMsg)) {
-          this.log("warn", "[http] 酷狗接口触发频控或安全校验", {
-            path: options.path,
-            router: options.router || "",
-            errCode,
-            elapsedMs: Date.now() - startedAt
-          });
-        }
+        this.log("warn", `[http] ${method} ${displayPath} 返回业务错误码 (errCode=${errCode})`, {
+          baseURL,
+          router: options.router || "",
+          errCode,
+          errMsg,
+          elapsedMs
+        });
+      } else {
+        this.log("debug", `[http] ${method} ${displayPath} -> ${resp.status} (${elapsedMs}ms)`, {
+          router: options.router || ""
+        });
       }
       return parsed;
     }
@@ -14271,22 +14531,40 @@ const __ceru_entry = (() => {
     if (!track.hash) return track;
     const key = track.hash.toUpperCase();
     const prev = trackMetaCache.get(key);
+    const mergedHashes = {
+      ...prev?.qualityHashes || {},
+      ...track.qualityHashes || {}
+    };
+    const mergedQualitiesSet = /* @__PURE__ */ new Set([
+      ...prev?.qualities || [],
+      ...track.qualities || [],
+      ...Object.keys(mergedHashes)
+    ]);
+    const unionQualities = QUALITIES.filter((q) => mergedQualitiesSet.has(q));
     const merged = prev ? {
       ...prev,
       ...track,
+      title: track.title && track.title !== "未知歌曲" ? track.title : prev.title && prev.title !== "未知歌曲" ? prev.title : track.title,
       mixsongid: track.mixsongid || prev.mixsongid,
       audioId: track.audioId || prev.audioId,
       fileId: track.fileId ?? prev.fileId,
       albumId: track.albumId && track.albumId !== "0" ? track.albumId : prev.albumId,
       albumTitle: track.albumTitle || prev.albumTitle,
+      durationMs: track.durationMs || prev.durationMs,
       artworkUrl: track.artworkUrl || prev.artworkUrl,
       hqHash: track.hqHash || prev.hqHash,
       sqHash: track.sqHash || prev.sqHash,
       resHash: track.resHash || prev.resHash,
-      qualities: track.qualities.length >= prev.qualities.length ? track.qualities : prev.qualities,
+      superHash: track.superHash || prev.superHash,
+      qualities: unionQualities.length > 0 ? unionQualities : ["128k"],
       qualitySizes: { ...prev.qualitySizes, ...track.qualitySizes },
-      qualityHashes: { ...prev.qualityHashes, ...track.qualityHashes }
-    } : { ...track, hash: key };
+      qualityHashes: mergedHashes,
+      privilegeEnriched: Boolean(track.privilegeEnriched || prev.privilegeEnriched)
+    } : {
+      ...track,
+      hash: key,
+      qualities: unionQualities.length > 0 ? unionQualities : ["128k"]
+    };
     if (trackMetaCache.has(key)) trackMetaCache.delete(key);
     trackMetaCache.set(key, merged);
     if (trackMetaCache.size > MAX_CACHE_ENTRIES) {
@@ -14326,17 +14604,48 @@ const __ceru_entry = (() => {
     }
     return { title: clean, artist: fallbackArtist || "未知歌手" };
   }
+  function applyRelateGoodsQualities(relateGoods, qualityHashes, qualitySizes) {
+    if (!Array.isArray(relateGoods)) return;
+    const levelMap = {
+      2: "128k",
+      3: "192k",
+      4: "320k",
+      5: "flac",
+      6: "hires"
+    };
+    for (const g of relateGoods) {
+      const gh = cleanHash(g?.hash);
+      if (!gh) continue;
+      const rawQ = String(g?.quality || "").trim().toLowerCase();
+      if (rawQ === "viper_tape") continue;
+      const mapped = KG_TO_QUALITY[rawQ] || levelMap[Number(g?.level)];
+      if (!mapped) continue;
+      qualityHashes[mapped] = gh;
+      const sz = Number(g?.info?.filesize ?? g?.size ?? 0);
+      if (Number.isSafeInteger(sz) && sz > 0) {
+        qualitySizes[mapped] = sz;
+      }
+    }
+    if (qualityHashes["320k"] && !qualityHashes["192k"]) {
+      qualityHashes["192k"] = qualityHashes["320k"];
+      if (qualitySizes["320k"] && !qualitySizes["192k"]) {
+        qualitySizes["192k"] = qualitySizes["320k"];
+      }
+    }
+  }
   function normalizeKgSong(raw, opts) {
     if (!raw || typeof raw !== "object") return null;
     const base = raw.base && typeof raw.base === "object" ? raw.base : raw;
     const audioInfo = raw.audio_info && typeof raw.audio_info === "object" ? raw.audio_info : raw;
     const albumInfo = raw.album_info && typeof raw.album_info === "object" ? raw.album_info : raw;
+    const deprecated = raw.deprecated && typeof raw.deprecated === "object" ? raw.deprecated : {};
     const trans = raw.trans_param || audioInfo.trans_param || base.trans_param || raw.extra_info?.trans_param || {};
-    const hash128 = cleanHash(raw.FileHash) || cleanHash(raw.hash) || cleanHash(audioInfo.hash) || cleanHash(audioInfo.hash_128) || cleanHash(raw.hash_128) || cleanHash(trans.ogg_128_hash);
-    const hqHash = cleanHash(raw.HQFileHash) || cleanHash(audioInfo.hash_320) || cleanHash(raw.hash_320) || cleanHash(raw["320hash"]) || cleanHash(trans.ogg_320_hash);
-    const sqHash = cleanHash(raw.SQFileHash) || cleanHash(audioInfo.hash_flac) || cleanHash(raw.hash_flac) || cleanHash(raw.sqhash);
-    const resHash = cleanHash(raw.ResFileHash) || cleanHash(audioInfo.hash_high) || cleanHash(raw.hash_high) || cleanHash(audioInfo.hash_super);
-    const primaryHash = hash128 || hqHash || sqHash || resHash;
+    const hash128 = cleanHash(raw.FileHash) || cleanHash(raw.hash) || cleanHash(audioInfo.hash) || cleanHash(audioInfo.hash_128) || cleanHash(raw.hash_128) || cleanHash(raw.origin_hash) || cleanHash(trans.ogg_128_hash);
+    const hqHash = cleanHash(raw.HQFileHash) || cleanHash(raw.HQ?.Hash) || cleanHash(audioInfo.hash_320) || cleanHash(raw.hash_320) || cleanHash(raw["320hash"]) || cleanHash(trans.ogg_320_hash);
+    const sqHash = cleanHash(raw.SQFileHash) || cleanHash(raw.SQ?.Hash) || cleanHash(audioInfo.hash_flac) || cleanHash(raw.hash_flac) || cleanHash(raw.sqhash);
+    const resHash = cleanHash(raw.ResFileHash) || cleanHash(raw.Res?.Hash) || cleanHash(audioInfo.hash_high) || cleanHash(raw.hash_high);
+    const superHash = cleanHash(raw.SuperFileHash) || cleanHash(audioInfo.hash_super) || cleanHash(raw.hash_super);
+    const primaryHash = hash128 || hqHash || sqHash || resHash || superHash;
     if (!primaryHash) return null;
     const qualityHashes = {};
     const qualitySizes = {};
@@ -14349,27 +14658,31 @@ const __ceru_entry = (() => {
     addQ(
       "128k",
       hash128 || primaryHash,
-      raw.FileSize ?? audioInfo.filesize ?? audioInfo.filesize_128 ?? raw.size ?? trans.ogg_128_filesize
+      raw.FileSize ?? audioInfo.filesize_128 ?? audioInfo.filesize ?? raw.filesize_128 ?? raw.filesize ?? raw.size ?? trans.ogg_128_filesize
     );
     if (hqHash) {
-      addQ("320k", hqHash, raw.HQFileSize ?? audioInfo.filesize_320 ?? raw["320filesize"] ?? trans.ogg_320_filesize);
+      const hqSize = raw.HQFileSize ?? raw.HQ?.FileSize ?? audioInfo.filesize_320 ?? raw.filesize_320 ?? raw["320filesize"] ?? trans.ogg_320_filesize;
+      addQ("320k", hqHash, hqSize);
+      addQ("192k", hqHash, hqSize);
     }
     if (sqHash) {
-      addQ("flac", sqHash, raw.SQFileSize ?? audioInfo.filesize_flac ?? raw.sqfilesize);
+      addQ(
+        "flac",
+        sqHash,
+        raw.SQFileSize ?? raw.SQ?.FileSize ?? audioInfo.filesize_flac ?? raw.filesize_flac ?? raw.sqfilesize
+      );
     }
     if (resHash) {
-      addQ("hires", resHash, raw.ResFileSize ?? audioInfo.filesize_high ?? audioInfo.filesize_super);
+      addQ(
+        "hires",
+        resHash,
+        raw.ResFileSize ?? raw.Res?.FileSize ?? audioInfo.filesize_high ?? raw.filesize_high
+      );
     }
-    const relateGoods = Array.isArray(raw.relate_goods) ? raw.relate_goods : [];
-    for (const g of relateGoods) {
-      const gh = cleanHash(g?.hash);
-      const gq = KG_TO_QUALITY[String(g?.quality || "").toLowerCase()];
-      const levelMap = { 2: "128k", 4: "320k", 5: "flac", 6: "hires" };
-      const mapped = gq || levelMap[Number(g?.level)];
-      if (gh && mapped) {
-        addQ(mapped, gh, g?.size ?? g?.info?.filesize);
-      }
+    if (superHash) {
+      addQ("master", superHash, raw.SuperFileSize ?? audioInfo.filesize_super ?? raw.filesize_super);
     }
+    applyRelateGoodsQualities(raw.relate_goods, qualityHashes, qualitySizes);
     const qualities = QUALITIES.filter((q) => Boolean(qualityHashes[q]));
     if (qualities.length === 0) qualities.push("128k");
     const rawArtists = [];
@@ -14380,18 +14693,24 @@ const __ceru_entry = (() => {
       if (name) rawArtists.push({ id: id && id !== "0" ? id : "", name });
     }
     const fallbackSingerStr = decodeHtmlEntities(
-      raw.SingerName ?? raw.author_name ?? base.author_name ?? raw.singername ?? ""
+      raw.SingerName || raw.author_name || base.author_name || deprecated.author_name || raw.singername || ""
     ).trim();
     const explicitSongName = decodeHtmlEntities(
-      raw.SongName ?? base.songname ?? raw.songname ?? raw.ori_audio_name ?? ""
+      raw.SongName || base.audio_name || raw.audio_name || audioInfo.audio_name || base.songname || raw.songname || base.song_name || raw.song_name || deprecated.audio_name || raw.ori_audio_name || ""
     ).trim();
-    const rawCombinedName = decodeHtmlEntities(raw.FileName ?? raw.filename ?? raw.name ?? "").trim();
+    const rawCombinedName = decodeHtmlEntities(
+      raw.FileName || raw.filename || base.filename || raw.name || ""
+    ).trim();
     let title = explicitSongName;
     let parsedArtist = fallbackSingerStr;
     if (!title && rawCombinedName) {
       const split = splitFileNameTitle(rawCombinedName, fallbackSingerStr);
       title = split.title;
       parsedArtist = parsedArtist || split.artist;
+    }
+    const suffix = decodeHtmlEntities(trans.songname_suffix || raw.Suffix || "").trim();
+    if (title && suffix && !title.includes(suffix)) {
+      title = `${title} ${suffix}`.trim();
     }
     if (!title) title = "未知歌曲";
     if (rawArtists.length === 0 && parsedArtist) {
@@ -14402,32 +14721,53 @@ const __ceru_entry = (() => {
     if (rawArtists.length === 0) {
       rawArtists.push({ id: "", name: "未知歌手" });
     }
-    const rawDur = Number(
-      (audioInfo.timelength ?? raw.timelength ?? raw.timelen ?? (raw.Duration ? Number(raw.Duration) * 1e3 : 0)) || (raw.duration ? Number(raw.duration) > 1e4 ? Number(raw.duration) : Number(raw.duration) * 1e3 : 0)
+    const msCandidate = Number(
+      audioInfo.timelength || audioInfo.timelength_128 || audioInfo.timelength_320 || raw.timelength || raw.timelength_128 || raw.timelength_320 || raw.timelen || 0
     );
+    let rawDur = msCandidate;
+    if (!rawDur) {
+      if (Number(raw.Duration) > 0) {
+        rawDur = Number(raw.Duration) * 1e3;
+      } else {
+        const durVal = Number(
+          audioInfo.duration || audioInfo.duration_128 || audioInfo.duration_320 || raw.duration || 0
+        );
+        if (durVal > 0) {
+          rawDur = durVal >= 7200 ? durVal : durVal * 1e3;
+        }
+      }
+    }
     const durationMs = Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 0;
     const artworkUrl = resolveKgCoverUrl(
-      trans.union_cover || raw.sizable_cover || albumInfo.sizable_cover || raw.Image || raw.img || raw.cover || raw.album_img || singerArr[0]?.sizable_avatar,
+      trans.union_cover || raw.sizable_cover || albumInfo.sizable_cover || raw.Image || raw.AlbumImage || raw.img || raw.cover || raw.album_img || singerArr[0]?.sizable_avatar,
       480
     ) || "";
     const mixsongid = Number(
-      raw.MixSongID ?? raw.mixsongid ?? raw.add_mixsongid ?? base.album_audio_id ?? raw.album_audio_id ?? raw.ID ?? 0
+      raw.MixSongID || raw.mixsongid || raw.add_mixsongid || base.album_audio_id || raw.album_audio_id || raw.ID || 0
     ) || 0;
-    const audioId = Number(raw.Audioid ?? raw.audio_id ?? base.audio_id ?? 0) || 0;
-    const fileId = Number(raw.fileid ?? 0) || void 0;
-    const albumIdRaw = String(raw.AlbumID ?? albumInfo.album_id ?? base.album_id ?? raw.album_id ?? "").trim();
+    const audioId = Number(raw.Audioid || raw.audio_id || base.audio_id || 0) || 0;
+    const fileId = Number(raw.fileid || 0) || void 0;
+    const albumIdRaw = String(
+      raw.AlbumID || albumInfo.album_id || base.album_id || raw.album_id || ""
+    ).trim();
     const albumId = albumIdRaw && albumIdRaw !== "0" ? albumIdRaw : "";
     const albumTitle = decodeHtmlEntities(
-      raw.AlbumName ?? albumInfo.album_name ?? base.album_name ?? raw.album_name ?? raw.remark ?? ""
+      raw.AlbumName || albumInfo.album_name || base.album_name || raw.album_name || raw.remark || ""
     ).trim();
-    const payType = Number(raw.PayType ?? raw.pay_type ?? raw.privilege ?? 0) || 0;
-    const vip = Boolean(!opts?.cloud && (payType === 3 || Number(raw.privilege) >= 10 || Number(raw.fail_process) === 4));
-    const subtitle = decodeHtmlEntities(raw.Auxiliary ?? raw.OriSongName ?? "").trim() || void 0;
+    const copyrightNode = raw.copyright && typeof raw.copyright === "object" ? raw.copyright : {};
+    const payType = Number(
+      raw.PayType ?? raw.pay_type ?? raw.pay_type_128 ?? copyrightNode.pay_type ?? raw.privilege ?? raw.privilege_128 ?? 0
+    ) || 0;
+    const vip = Boolean(
+      !opts?.cloud && (payType === 3 || Number(raw.privilege ?? raw.privilege_128 ?? copyrightNode.privilege ?? 0) >= 10 || Number(raw.fail_process ?? raw.fail_process_128 ?? 0) === 4)
+    );
+    const subtitle = decodeHtmlEntities(raw.Auxiliary || raw.OriSongName || "").trim() || void 0;
     const normalized = {
       hash: primaryHash,
       ...hqHash ? { hqHash } : {},
       ...sqHash ? { sqHash } : {},
       ...resHash ? { resHash } : {},
+      ...superHash ? { superHash } : {},
       mixsongid,
       audioId,
       ...fileId ? { fileId } : {},
@@ -14443,7 +14783,8 @@ const __ceru_entry = (() => {
       ...opts?.cloud ? { cloud: true } : {},
       qualities,
       qualitySizes,
-      qualityHashes
+      qualityHashes,
+      ...Array.isArray(raw.relate_goods) && raw.relate_goods.length > 0 ? { privilegeEnriched: true } : {}
     };
     return rememberNormalizedTrack(normalized);
   }
@@ -14659,6 +15000,7 @@ const __ceru_entry = (() => {
           encryptType: "none",
           clearDefaultParams: true,
           operation,
+          silentPermission: true,
           timeoutMs: 4e3
         });
         const list = Array.isArray(res?.data) ? res.data : [];
@@ -14675,6 +15017,135 @@ const __ceru_entry = (() => {
         });
       } catch {
       }
+    }
+    /**
+     * Batch-discovers full 8-tier KuGou audio qualities — including `master` (`viper_clear` 192kHz/24bit ~3600kbps),
+     * `atmos` (`viper_atmos` 蝰蛇全景声), `atmos_plus` (`viper_surround`), `hires`, and `flac` —
+     * plus missing `albumId` and `mixsongid` via `/v2/get_res_privilege/lite` (`media.store.kugou.com`).
+     */
+    async enrichTracksPrivilege(tracks, operation) {
+      const pending = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const t of tracks) {
+        if (!t?.hash || t.privilegeEnriched) continue;
+        const cached = getCachedTrackByHash(t.hash);
+        if (cached?.privilegeEnriched) {
+          t.qualities = [...cached.qualities];
+          t.qualitySizes = { ...cached.qualitySizes, ...t.qualitySizes };
+          t.qualityHashes = { ...cached.qualityHashes || {}, ...t.qualityHashes || {} };
+          t.mixsongid = t.mixsongid || cached.mixsongid;
+          t.albumId = t.albumId || cached.albumId;
+          t.privilegeEnriched = true;
+          continue;
+        }
+        const upper = t.hash.toUpperCase();
+        if (!seen.has(upper)) {
+          seen.add(upper);
+          pending.push(t);
+        }
+      }
+      if (pending.length === 0) return;
+      const chunkSize = 35;
+      for (let start = 0; start < pending.length; start += chunkSize) {
+        if (operation?.signal?.aborted) return;
+        const chunk = pending.slice(start, start + chunkSize);
+        try {
+          const res = await this.client.request({
+            path: "/v2/get_res_privilege/lite",
+            method: "POST",
+            router: "media.store.kugou.com",
+            data: {
+              appid: KG_APPID,
+              area_code: 1,
+              behavior: "play",
+              clientver: KG_CLIENTVER,
+              need_hash_offset: 1,
+              relate: 1,
+              support_verify: 1,
+              resource: chunk.map((t) => ({
+                type: "audio",
+                page_id: 0,
+                hash: t.hash.toLowerCase(),
+                album_id: Number(t.albumId || 0) || 0
+              })),
+              qualities: [
+                "128",
+                "320",
+                "flac",
+                "high",
+                "super",
+                "viper_atmos",
+                "viper_clear"
+              ]
+            },
+            operation,
+            silentPermission: true,
+            timeoutMs: 4500
+          });
+          const items = Array.isArray(res?.data) ? res.data : [];
+          const byHash = /* @__PURE__ */ new Map();
+          for (const entry of items) {
+            const eh = String(entry?.hash || "").trim().toUpperCase();
+            if (eh) byHash.set(eh, entry);
+            if (Array.isArray(entry?.relate_goods)) {
+              for (const g of entry.relate_goods) {
+                const gh = String(g?.hash || "").trim().toUpperCase();
+                if (gh && !byHash.has(gh)) byHash.set(gh, entry);
+              }
+            }
+          }
+          for (let idx = 0; idx < chunk.length; idx++) {
+            const target = chunk[idx];
+            const entry = byHash.get(target.hash.toUpperCase()) || items[idx];
+            if (!entry || typeof entry !== "object") continue;
+            const qHashes = {
+              ...target.qualityHashes || {}
+            };
+            const qSizes = {
+              ...target.qualitySizes
+            };
+            applyRelateGoodsQualities(entry.relate_goods, qHashes, qSizes);
+            const nextQualities = QUALITIES.filter((q) => Boolean(qHashes[q]));
+            if (nextQualities.length > 0) {
+              target.qualities = nextQualities;
+            }
+            target.qualityHashes = qHashes;
+            target.qualitySizes = qSizes;
+            if (!target.mixsongid && Number(entry.album_audio_id) > 0) {
+              target.mixsongid = Number(entry.album_audio_id);
+            }
+            const resolvedAid = Number(entry.album_id) > 0 ? Number(entry.album_id) : Number(entry.recommend_album_id) > 0 ? Number(entry.recommend_album_id) : 0;
+            if ((!target.albumId || target.albumId === "0") && resolvedAid > 0) {
+              target.albumId = String(resolvedAid);
+            }
+            if (!target.albumTitle && typeof entry.albumname === "string" && entry.albumname.trim()) {
+              target.albumTitle = entry.albumname.trim();
+            }
+            target.privilegeEnriched = true;
+            rememberNormalizedTrack(target);
+          }
+          for (const t of tracks) {
+            if (t.privilegeEnriched) continue;
+            const cached = getCachedTrackByHash(t.hash);
+            if (cached?.privilegeEnriched) {
+              t.qualities = [...cached.qualities];
+              t.qualitySizes = { ...cached.qualitySizes, ...t.qualitySizes };
+              t.qualityHashes = { ...cached.qualityHashes || {}, ...t.qualityHashes || {} };
+              t.mixsongid = t.mixsongid || cached.mixsongid;
+              t.albumId = t.albumId || cached.albumId;
+              t.privilegeEnriched = true;
+            }
+          }
+        } catch {
+        }
+      }
+    }
+    async enrichTracksFull(tracks, operation) {
+      if (!tracks.length) return;
+      await Promise.all([
+        this.enrichMissingTrackCovers(tracks, operation),
+        this.enrichTracksPrivilege(tracks, operation)
+      ]);
     }
     async searchTracks(query, cursor, limit = 30, operation) {
       const keyword = query.trim();
@@ -14705,7 +15176,7 @@ const __ceru_entry = (() => {
         const track = normalizeKgSong(raw);
         if (track) normalized.push(track);
       }
-      await this.enrichMissingTrackCovers(normalized, operation);
+      await this.enrichTracksFull(normalized, operation);
       const items = normalized.map((t) => toSdkTrackItem(t));
       const hasMore = page * pagesize < total && items.length > 0;
       return {
@@ -14966,7 +15437,7 @@ const __ceru_entry = (() => {
         const t = normalizeKgSong(raw);
         if (t) normalized.push(t);
       }
-      await this.enrichMissingTrackCovers(normalized, operation);
+      await this.enrichTracksFull(normalized, operation);
       const items = normalized.map((t) => toSdkTrackItem(t));
       const hasMore = page * pagesize < total && items.length >= pagesize;
       return {
@@ -15003,6 +15474,7 @@ const __ceru_entry = (() => {
           operation
         });
         const topTracks2 = (Array.isArray(searchRes?.data?.lists) ? searchRes.data.lists : []).map((r) => normalizeKgSong(r)).filter((x2) => Boolean(x2));
+        await this.enrichTracksFull(topTracks2, operation);
         const firstId = topTracks2[0]?.artists?.[0]?.id || idOrKeyword.trim();
         return {
           artist: {
@@ -15093,13 +15565,64 @@ const __ceru_entry = (() => {
         );
         topTracks = matched.length >= 3 ? matched : searched;
       }
-      await this.enrichMissingTrackCovers(topTracks, operation);
+      await this.enrichTracksFull(topTracks, operation);
       const rawAlbums = Array.isArray(albumsRes?.data) ? albumsRes.data : Array.isArray(albumsRes?.data?.info) ? albumsRes.data.info : [];
       const albums = rawAlbums.map(normalizeKgAlbum).filter((x2) => Boolean(x2));
+      this.client.log("info", "[catalog] 读取歌手主页完成", {
+        artistId: artist.id,
+        artistName: artist.name,
+        topTracks: topTracks.length,
+        albums: albums.length
+      });
       return { artist, topTracks, albums };
     }
-    async getAlbumDetail(albumId, operation, page = 1, pagesize = 50) {
-      const cleanId = albumId.trim();
+    async resolveAlbumIdByHash(hashInput, operation) {
+      const clean = String(hashInput || "").trim().toUpperCase();
+      if (!/^[0-9A-F]{32}$/.test(clean)) return "";
+      const cached = getCachedTrackByHash(clean);
+      if (cached?.albumId && cached.albumId !== "0") return cached.albumId;
+      const priv = await this.client.request({
+        path: "/v2/get_res_privilege/lite",
+        method: "POST",
+        router: "media.store.kugou.com",
+        data: {
+          appid: KG_APPID,
+          area_code: 1,
+          behavior: "play",
+          clientver: KG_CLIENTVER,
+          need_hash_offset: 1,
+          relate: 1,
+          support_verify: 1,
+          resource: [{ type: "audio", page_id: 0, hash: clean.toLowerCase(), album_id: 0 }],
+          qualities: ["128", "320", "flac", "high"]
+        },
+        operation
+      }).catch(() => null);
+      const item = priv?.data?.[0];
+      const aid = Number(item?.album_id) > 0 ? Number(item.album_id) : Number(item?.recommend_album_id) > 0 ? Number(item.recommend_album_id) : 0;
+      return aid > 0 ? String(aid) : "";
+    }
+    async getAlbumDetail(albumId, operation, page = 1, pagesize = 60, fallbackTrackHash) {
+      let cleanId = String(albumId || "").trim();
+      if ((!cleanId || cleanId === "0") && fallbackTrackHash) {
+        cleanId = await this.resolveAlbumIdByHash(fallbackTrackHash, operation);
+      }
+      if (!cleanId || cleanId === "0") {
+        return {
+          album: { id: "0", title: "未知专辑", artistName: "未知歌手", artworkUrl: "" },
+          tracks: [],
+          total: 0
+        };
+      }
+      if (!/^\d+$/.test(cleanId)) {
+        const searched = await this.searchArtistsAndAlbums(cleanId, operation, 3).catch(() => ({
+          artists: [],
+          albums: []
+        }));
+        if (searched.albums[0]?.id) {
+          cleanId = searched.albums[0].id;
+        }
+      }
       const [detailRes, songsRes] = await Promise.all([
         this.client.request({
           path: "/kmr/v2/albums",
@@ -15127,23 +15650,79 @@ const __ceru_entry = (() => {
           operation
         }).catch(() => null)
       ]);
-      const albumNode = Array.isArray(detailRes?.data) ? detailRes.data[0] : detailRes?.data;
-      const album = normalizeKgAlbum(albumNode) || {
+      const albumNode = Array.isArray(detailRes?.data) ? detailRes?.data[0] : detailRes?.data;
+      let parsedAlbum = normalizeKgAlbum(albumNode);
+      let rawSongs = Array.isArray(songsRes?.data?.songs) ? songsRes.data.songs : Array.isArray(songsRes?.data) ? songsRes.data : [];
+      let usedCdnFallback = false;
+      let cdnTotal = 0;
+      if (!parsedAlbum || rawSongs.length === 0) {
+        const [cdnInfo, cdnSongs] = await Promise.all([
+          !parsedAlbum ? this.client.request({
+            baseURL: KG_MOBILECDN_BASE,
+            path: "/api/v3/album/info",
+            method: "GET",
+            params: { version: 9108, albumid: cleanId, plat: 0 },
+            encryptType: "none",
+            clearDefaultParams: true,
+            clearDefaultHeaders: true,
+            operation,
+            timeoutMs: 5e3
+          }).catch(() => null) : Promise.resolve(null),
+          rawSongs.length === 0 ? this.client.request({
+            baseURL: KG_MOBILECDN_BASE,
+            path: "/api/v3/album/song",
+            method: "GET",
+            params: {
+              version: 9108,
+              albumid: cleanId,
+              plat: 0,
+              pagesize,
+              area_code: 1,
+              page
+            },
+            encryptType: "none",
+            clearDefaultParams: true,
+            clearDefaultHeaders: true,
+            operation,
+            timeoutMs: 5e3
+          }).catch(() => null) : Promise.resolve(null)
+        ]);
+        if (!parsedAlbum && cdnInfo?.data) {
+          parsedAlbum = normalizeKgAlbum(cdnInfo.data);
+        }
+        if (rawSongs.length === 0 && Array.isArray(cdnSongs?.data?.info) && cdnSongs.data.info.length > 0) {
+          rawSongs = cdnSongs.data.info;
+          cdnTotal = Number(cdnSongs?.data?.total || rawSongs.length);
+          usedCdnFallback = true;
+        }
+      }
+      const album = parsedAlbum || {
         id: cleanId,
         title: `专辑 ${cleanId}`,
         artistName: "未知歌手",
         artworkUrl: ""
       };
-      const rawSongs = Array.isArray(songsRes?.data?.songs) ? songsRes.data.songs : Array.isArray(songsRes?.data) ? songsRes.data : [];
       const tracks = rawSongs.map(
         (r) => normalizeKgSong({
           ...r,
-          album_id: r?.album_id || album.id,
-          album_name: r?.album_name || album.title,
-          sizable_cover: r?.sizable_cover || album.artworkUrl
+          album_id: r?.album_id || r?.base?.album_id || album.id,
+          album_name: r?.album_name || r?.base?.album_name || album.title,
+          author_name: r?.author_name || r?.base?.author_name || (album.artistName !== "未知歌手" ? album.artistName : void 0),
+          sizable_cover: r?.sizable_cover || r?.trans_param?.union_cover || album.artworkUrl
         })
       ).filter((x2) => Boolean(x2));
-      const total = Number(songsRes?.data?.total || tracks.length);
+      await this.enrichTracksFull(tracks, operation);
+      if (!album.artworkUrl && tracks[0]?.artworkUrl) {
+        album.artworkUrl = tracks[0].artworkUrl;
+      }
+      const total = Number(songsRes?.data?.total || cdnTotal || tracks.length);
+      this.client.log("info", "[catalog] 读取专辑详情完成", {
+        albumId: album.id,
+        albumTitle: album.title,
+        tracks: tracks.length,
+        total,
+        usedCdnFallback
+      });
       return { album, tracks, total };
     }
     /**
@@ -15528,13 +16107,14 @@ const __ceru_entry = (() => {
           });
           const p = rsaPkcs1EncryptHex({
             aes: aes.key,
-            uid: Number(session.userid),
+            uid: Number(session.userid) || session.userid,
             token: session.token
           }).toUpperCase();
           const rawBuf = await this.client.request({
             path: "/v2/delete_list",
             method: "POST",
             router: "cloudlist.service.kugou.com",
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
             params: {
               clienttime,
               key: signParamsKey(String(clienttime)),
@@ -15551,14 +16131,29 @@ const __ceru_entry = (() => {
             operation,
             permissionContext: "删除酷狗音乐自建歌单"
           });
-          const bytes2 = rawBuf instanceof ArrayBuffer ? new Uint8Array(rawBuf) : new Uint8Array(0);
+          const bytes2 = toUint8Bytes(rawBuf);
           if (bytes2.length > 0) {
-            const decoded = playlistAesDecrypt(bytesToBase64(bytes2), aes.key);
-            if (decoded && typeof decoded === "object" && Number(decoded.status) === 0 && Number(decoded.error_code) > 0) {
-              throw new KgApiError("NETWORK_ERROR", decoded.error_msg || "删除酷狗歌单失败");
+            let decoded = null;
+            try {
+              decoded = decodeKgAesOrJsonBytes(bytes2, aes.key);
+            } catch {
+              decoded = null;
+            }
+            const errCode = Number(decoded?.error_code ?? decoded?.errcode ?? 0);
+            if (decoded && typeof decoded === "object" && Number(decoded.status) === 0 && errCode > 0) {
+              if ([20006, 20018, 20019, 30001].includes(errCode)) {
+                throw new KgApiError("AUTH_EXPIRED", decoded.error_msg || "酷狗登录状态已过期", errCode);
+              }
+              this.client.log("warn", "[library] 删除酷狗自建歌单被网关拒绝", {
+                listid,
+                errCode,
+                errMsg: String(decoded.error_msg || "")
+              });
+              throw new KgApiError("NETWORK_ERROR", decoded.error_msg || `删除酷狗歌单失败 (${errCode})`, errCode);
             }
           }
           this.playlistApi.invalidatePlaylistCache(`list_${listid}`);
+          this.playlistApi.invalidatePlaylistCache();
           this.client.log("info", "[library] 已删除酷狗自建歌单", { listid });
         },
         { required: true }
@@ -15567,36 +16162,40 @@ const __ceru_entry = (() => {
     /**
      * Fetches the signed-in user's Personal Music Cloud Disk (`mcloudservice.kugou.com/v1/get_list`).
      */
-    async fetchCloudDrive(page = 1, pagesize = 40, operation) {
+    async fetchCloudDrive(page = 1, pagesize = 30, operation) {
       return this.auth.withAuthRetry(
         operation,
         async ({ session, credential }) => {
           if (!session) throw new KgApiError("AUTH_REQUIRED", "请先登录酷狗音乐账号");
+          const dfid = await this.client.ensureDfid(operation);
           const clienttime = Math.floor(Date.now() / 1e3);
           const mid = this.client.getDevice().mid;
-          const aes = playlistAesEncrypt({
-            page: Math.max(1, page),
-            pagesize: Math.min(100, Math.max(1, pagesize)),
-            getkmr: 1
-          });
+          const safePage = Math.max(1, page);
+          const safeSize = Math.min(100, Math.max(1, pagesize));
+          const aes = playlistAesEncryptCloudPage(safePage);
           const p = rsaPkcs1EncryptHex({
             aes: aes.key,
-            uid: Number(session.userid),
+            uid: Number(session.userid) || session.userid,
             token: session.token
           }).toUpperCase();
           const rawBuf = await this.client.request({
             baseURL: KG_CLOUD_BASE,
             path: "/v1/get_list",
             method: "POST",
+            headers: { "Content-Type": "application/octet-stream" },
             params: {
-              clienttime,
+              dfid,
               mid,
+              uuid: "-",
+              clienttime,
               key: signParamsKey(String(clienttime), KG_APPID),
               clientver: KG_CLIENTVER,
               appid: KG_APPID,
+              pagesize: safeSize,
+              getkmr: 1,
               p
             },
-            data: base64ToBytes(aes.str),
+            data: aes.utf8Body,
             encryptType: "none",
             clearDefaultParams: true,
             responseMode: "arraybuffer",
@@ -15605,17 +16204,39 @@ const __ceru_entry = (() => {
             operation,
             permissionContext: "读取酷狗个人音乐云盘"
           });
-          const bytes2 = rawBuf instanceof ArrayBuffer ? new Uint8Array(rawBuf) : new Uint8Array(0);
-          const decoded = bytes2.length > 0 ? playlistAesDecrypt(bytesToBase64(bytes2), aes.key) : {};
-          if (decoded && typeof decoded === "object" && Number(decoded.error_code) > 0) {
-            if ([20018, 20019, 30001].includes(Number(decoded.error_code))) {
-              throw new KgApiError("AUTH_EXPIRED", "酷狗云盘登录状态已过期", Number(decoded.error_code));
+          const bytes2 = toUint8Bytes(rawBuf);
+          let decoded = {};
+          if (bytes2.length > 0) {
+            try {
+              decoded = decodeKgAesOrJsonBytes(bytes2, aes.key);
+            } catch (parseErr) {
+              this.client.log("error", "[cloud] 酷狗个人云盘响应解密失败", {
+                byteLength: bytes2.length,
+                message: parseErr instanceof Error ? parseErr.message : String(parseErr)
+              });
+              throw new KgApiError("NETWORK_ERROR", "解析酷狗个人音乐云盘数据失败");
             }
           }
-          const dataNode = decoded?.data || {};
+          const errCode = Number(decoded?.error_code ?? decoded?.errcode ?? 0);
+          if (decoded && typeof decoded === "object" && errCode > 0) {
+            if ([20006, 20017, 20018, 20019, 30001].includes(errCode)) {
+              throw new KgApiError("AUTH_EXPIRED", "酷狗云盘登录状态已过期", errCode);
+            }
+            this.client.log("warn", "[cloud] 酷狗个人云盘接口返回错误码", {
+              errCode,
+              errMsg: String(decoded?.error_msg || decoded?.error || ""),
+              page: safePage
+            });
+            throw new KgApiError(
+              "NETWORK_ERROR",
+              String(decoded?.error_msg || decoded?.error || `读取酷狗个人音乐云盘失败 (错误码 ${errCode})`),
+              errCode
+            );
+          }
+          const dataNode = decoded?.data && typeof decoded.data === "object" ? decoded.data : {};
           const rawList = Array.isArray(dataNode?.info) ? dataNode.info : Array.isArray(dataNode?.list) ? dataNode.list : [];
           const count = Number(dataNode?.list_count ?? dataNode?.total ?? rawList.length) || 0;
-          const availSize = Number(dataNode?.availble_size ?? 0);
+          const availSize = Number(dataNode?.availble_size ?? dataNode?.available_size ?? 0);
           const maxSize = Number(dataNode?.max_size ?? 0);
           const usedSize = maxSize > 0 && availSize >= 0 ? Math.max(0, maxSize - availSize) : Number(dataNode?.used_size || 0);
           const normalized = [];
@@ -15623,12 +16244,21 @@ const __ceru_entry = (() => {
             const t = normalizeKgSong(raw, { cloud: true });
             if (t) normalized.push(t);
           }
-          await this.catalog.enrichMissingTrackCovers(normalized, operation);
+          await Promise.all([
+            this.catalog.enrichMissingTrackCovers(normalized, operation),
+            this.catalog.enrichTracksPrivilege(normalized, operation)
+          ]);
+          this.client.log("info", "[cloud] 读取酷狗个人音乐云盘成功", {
+            page: safePage,
+            pageTracks: normalized.length,
+            totalCount: count
+          });
+          const stride = normalized.length > 0 ? Math.min(safeSize, normalized.length) : 30;
           return {
             count,
             sizeBytes: usedSize,
             maxSizeBytes: maxSize,
-            hasMore: page * pagesize < count && normalized.length > 0,
+            hasMore: normalized.length > 0 && (safePage - 1) * stride + normalized.length < count,
             tracks: normalized.map(toHubTrack)
           };
         },
@@ -16232,6 +16862,13 @@ const __ceru_entry = (() => {
     "192k",
     "128k"
   ];
+  var LOSSLESS_OR_SPATIAL_QUALITIES = /* @__PURE__ */ new Set([
+    "master",
+    "atmos_plus",
+    "atmos",
+    "hires",
+    "flac"
+  ]);
   var KugouPlaybackApi = class {
     constructor(client, auth, getSettings) {
       this.client = client;
@@ -16273,7 +16910,7 @@ const __ceru_entry = (() => {
     }
     /**
      * Queries `/v2/get_res_privilege/lite` (`media.store.kugou.com`) to discover exact per-quality hashes
-     * (`128`, `320`, `flac`, `high`, `viper_atmos`, `viper_clear`, `viper_tape`) and `mixsongid`
+     * (`128`, `320`, `flac`, `high`, `viper_atmos`, `viper_surround`, `viper_clear`, `super`) and `mixsongid`
      * even when a playlist track was persisted with only a single 32-hex `hash`!
      */
     async resolvePrivilegePlan(resource, operation, songObj) {
@@ -16282,12 +16919,15 @@ const __ceru_entry = (() => {
       const qualityHashes = {
         ...cached?.qualityHashes || {}
       };
+      const qualitySizes = {
+        ...cached?.qualitySizes || {}
+      };
       if (ids.hash && !qualityHashes["128k"]) {
         qualityHashes["128k"] = ids.hash;
       }
       let mixsongid = ids.mixsongid;
       let albumId = ids.albumId;
-      if (ids.hash) {
+      if (ids.hash && (!cached?.privilegeEnriched || !mixsongid)) {
         const priv = await this.client.request({
           path: "/v2/get_res_privilege/lite",
           method: "POST",
@@ -16313,10 +16953,9 @@ const __ceru_entry = (() => {
               "320",
               "flac",
               "high",
+              "super",
               "viper_atmos",
-              "viper_tape",
-              "viper_clear",
-              "super"
+              "viper_clear"
             ]
           },
           operation
@@ -16326,38 +16965,26 @@ const __ceru_entry = (() => {
           if (!mixsongid && Number(item.album_audio_id) > 0) {
             mixsongid = Number(item.album_audio_id);
           }
-          if (!albumId && Number(item.album_id) > 0) {
-            albumId = Number(item.album_id);
+          const resolvedAid = Number(item.album_id) > 0 ? Number(item.album_id) : Number(item.recommend_album_id) > 0 ? Number(item.recommend_album_id) : 0;
+          if (!albumId && resolvedAid > 0) {
+            albumId = resolvedAid;
           }
-          const relate = Array.isArray(item.relate_goods) ? item.relate_goods : [];
-          for (const g of relate) {
-            const h = String(g?.hash || "").trim().toUpperCase();
-            if (!/^[0-9A-F]{32}$/.test(h)) continue;
-            const qKey = KG_TO_QUALITY[String(g?.quality || "").toLowerCase()];
-            const levelMap = {
-              2: "128k",
-              4: "320k",
-              5: "flac",
-              6: "hires"
-            };
-            const mapped = qKey || levelMap[Number(g?.level)];
-            if (mapped) {
-              qualityHashes[mapped] = h;
-            }
-          }
-          if (qualityHashes["320k"] && !qualityHashes["192k"]) {
-            qualityHashes["192k"] = qualityHashes["320k"];
-          }
+          applyRelateGoodsQualities(item.relate_goods, qualityHashes, qualitySizes);
           if (cached) {
             rememberNormalizedTrack({
               ...cached,
               mixsongid: mixsongid || cached.mixsongid,
               albumId: albumId ? String(albumId) : cached.albumId,
               qualities: QUALITIES.filter((q) => Boolean(qualityHashes[q])),
-              qualityHashes
+              qualityHashes,
+              qualitySizes,
+              privilegeEnriched: true
             });
           }
         }
+      }
+      if (!qualityHashes["atmos_plus"] && qualityHashes["atmos"]) {
+        qualityHashes["atmos_plus"] = qualityHashes["atmos"];
       }
       return {
         baseHash: ids.hash,
@@ -16365,7 +16992,8 @@ const __ceru_entry = (() => {
         albumId,
         audioId: ids.audioId,
         title: ids.title,
-        qualityHashes
+        qualityHashes,
+        qualitySizes
       };
     }
     buildCandidateChain(requested, plan) {
@@ -16392,16 +17020,29 @@ const __ceru_entry = (() => {
       const settings = this.getSettings();
       const plan = await this.resolvePrivilegePlan(resource, operation);
       if (!plan.baseHash) {
+        this.client.log("error", "[playback] 歌曲缺少有效的 32 位酷狗音频 Hash", {
+          resourceId: String(resource.id || "")
+        });
         return failureHelper({
           code: "not-found",
           reason: "歌曲缺少有效的酷狗音频 Hash，无法解析播放地址"
         });
       }
       const candidates = this.buildCandidateChain(requestedQuality, plan);
+      const discoveredQualities = QUALITIES.filter((q) => Boolean(plan.qualityHashes[q]));
       let lastStatus = 0;
       let sawVipBlock = false;
       const resolved = await this.auth.withAuthRetry(operation, async ({ session, credential }) => {
         const cached = getCachedTrackByHash(plan.baseHash);
+        this.client.log("info", "[playback] 开始解析酷狗音频播放地址", {
+          hashPrefix: plan.baseHash.slice(0, 10),
+          title: plan.title || cached?.title || "",
+          requestedQuality: requestedQuality || "320k",
+          discoveredQualities: discoveredQualities.join(","),
+          candidateChain: candidates.map((c) => `${c.quality}(${c.kgQuality})`).join(" -> "),
+          signedIn: Boolean(session),
+          vipLevel: session?.vipLevel || "GUEST"
+        });
         if (session && settings.preferCloudDrive && cached?.cloud) {
           const cloudUrl = await this.tryResolveCloudUrl(
             plan.baseHash,
@@ -16413,73 +17054,33 @@ const __ceru_entry = (() => {
             operation
           );
           if (cloudUrl) {
+            this.client.log("info", "[playback] 命中酷狗个人音乐云盘直链播放", {
+              hashPrefix: plan.baseHash.slice(0, 10)
+            });
             return {
               url: cloudUrl,
               quality: requestedQuality || "flac"
             };
           }
         }
-        for (const cand of candidates) {
-          const resp = await this.client.request({
-            path: "/v5/url",
-            method: "GET",
-            router: "trackercdn.kugou.com",
-            params: {
-              album_id: plan.albumId || 0,
-              area_code: 1,
-              hash: cand.hash,
-              ssa_flag: "is_fromtrack",
-              version: KG_TRACKER_VER,
-              page_id: 151369488,
-              quality: cand.kgQuality,
-              album_audio_id: plan.mixsongid || 0,
-              behavior: "play",
-              pid: 2,
-              cmd: 26,
-              pidversion: 3001,
-              IsFreePart: settings.allowTrialFallback ? 1 : 0,
-              ppage_id: "463467626,350369493,788954147",
-              cdnBackup: 1,
-              module: "",
-              clientver: KG_TRACKER_VER
-            },
-            encryptKey: true,
-            session,
-            credential,
-            operation,
-            permissionContext: "解析酷狗音乐音频播放地址"
-          }).catch((err2) => {
-            if (err2 && typeof err2 === "object" && (err2.code === "AUTH_EXPIRED" || err2.code === "PERMISSION_DENIED")) {
-              throw err2;
-            }
-            return null;
-          });
-          lastStatus = Number(resp?.status ?? 0);
-          if (Array.isArray(resp?.fail_process) || Number(resp?.priv_status) > 0 || lastStatus === 2 || lastStatus === 3) {
-            sawVipBlock = true;
+        const isPreviewClip = (url, timeLenSec) => {
+          if (settings.allowTrialFallback) return false;
+          if (url.includes("/yp/clip/")) return true;
+          const trackDurMs = cached?.durationMs || 0;
+          if (timeLenSec > 0 && timeLenSec <= 65 && (trackDurMs === 0 || trackDurMs > 95e3)) {
+            return true;
           }
-          const urls = [
-            ...Array.isArray(resp?.url) ? resp.url : typeof resp?.url === "string" ? [resp.url] : [],
-            ...Array.isArray(resp?.backupUrl) ? resp.backupUrl : []
-          ].map((u) => ensureHttpsUrl(u)).filter(Boolean);
-          const isClip = !settings.allowTrialFallback && (String(urls[0] || "").includes("/yp/clip/") || Number(resp?.timeLength) > 0 && Number(resp?.timeLength) <= 65 && (cached?.durationMs || 0) > 95e3);
-          if (urls.length > 0 && !isClip) {
-            this.client.log("info", "[playback] 酷狗音频流地址解析成功", {
-              hash: cand.hash.slice(0, 10),
-              requestedQuality: requestedQuality || "320k",
-              actualQuality: cand.quality,
-              extName: String(resp?.extName || ""),
-              signedIn: Boolean(session)
-            });
-            return {
-              url: urls[0],
-              quality: cand.quality,
-              ...resp?.extName ? { format: String(resp.extName) } : {}
-            };
-          }
-        }
-        if (session) {
-          const topCand = candidates[0];
+          return false;
+        };
+        const isSilentMp3Downgrade = (targetQuality, extName, bitRateBps, url) => {
+          if (!LOSSLESS_OR_SPATIAL_QUALITIES.has(targetQuality)) return false;
+          const ext = extName.trim().toLowerCase();
+          if (ext === "mp3" || /\.mp3(?:\?|$)/i.test(url)) return true;
+          if (bitRateBps > 0 && bitRateBps <= 325e3) return true;
+          return false;
+        };
+        const tryV6PrivUrl = async (cand) => {
+          if (!session) return null;
           const mid = this.client.getDevice().mid;
           const privUrlRes = await this.client.request({
             path: "/v6/priv_url",
@@ -16488,12 +17089,12 @@ const __ceru_entry = (() => {
             data: {
               area_code: "1",
               behavior: "play",
-              qualities: ["128", "320", "flac", "high", "viper_atmos", "viper_tape", "viper_clear"],
+              qualities: [cand.kgQuality],
               resource: {
                 album_audio_id: plan.mixsongid || 0,
                 collect_list_id: "3",
                 collect_time: Date.now(),
-                hash: topCand.hash,
+                hash: cand.hash,
                 id: 0,
                 page_id: 1,
                 type: "audio"
@@ -16503,7 +17104,9 @@ const __ceru_entry = (() => {
                 all_m: 1,
                 auth: "",
                 is_free_part: settings.allowTrialFallback ? 1 : 0,
-                key: md5Hex(`${topCand.hash}185672dd44712f60bb1736df5a377e82${KG_APPID}${mid}${session.userid}`),
+                key: md5Hex(
+                  `${cand.hash}185672dd44712f60bb1736df5a377e82${KG_APPID}${mid}${session.userid}`
+                ),
                 module_id: 0,
                 need_climax: 0,
                 need_xcdn: 1,
@@ -16518,34 +17121,167 @@ const __ceru_entry = (() => {
             },
             session,
             credential,
-            operation
-          }).catch(() => null);
+            operation,
+            permissionContext: "解析酷狗会员高音质/母带播放地址"
+          }).catch((err2) => {
+            if (err2 && typeof err2 === "object" && (err2.code === "AUTH_EXPIRED" || err2.code === "PERMISSION_DENIED")) {
+              throw err2;
+            }
+            return null;
+          });
           const dataArr = Array.isArray(privUrlRes?.data) ? privUrlRes.data : [];
           for (const entry of dataArr) {
-            const u = ensureHttpsUrl(entry?.info?.tracker_url?.[0] || entry?.url?.[0]);
-            if (u && (settings.allowTrialFallback || !u.includes("/yp/clip/"))) {
-              return {
-                url: u,
-                quality: topCand.quality
-              };
+            if (Array.isArray(entry?.fail_process) && entry.fail_process.length > 0) {
+              sawVipBlock = true;
+            }
+            const rawUrl = entry?.info?.tracker_url?.[0] || entry?.url?.[0] || (typeof entry?.url === "string" ? entry.url : "");
+            const u = ensureHttpsUrl(rawUrl);
+            if (!u) continue;
+            const durSec = Number(entry?.info?.duration ?? 0);
+            const bitRate = Number(entry?.info?.bitrate ?? 0);
+            const ext = String(entry?.info?.extname || "");
+            if (isPreviewClip(u, durSec > 1e3 ? Math.round(durSec / 1e3) : durSec)) {
+              sawVipBlock = true;
+              continue;
+            }
+            if (isSilentMp3Downgrade(cand.quality, ext, bitRate > 1e4 ? bitRate : bitRate * 1e3, u)) {
+              continue;
+            }
+            this.client.log("info", "[playback] 酷狗音频流解析成功 (/v6/priv_url)", {
+              hashPrefix: cand.hash.slice(0, 10),
+              requestedQuality: requestedQuality || "320k",
+              actualQuality: cand.quality,
+              kgQuality: cand.kgQuality,
+              extName: ext,
+              bitRate
+            });
+            return {
+              url: u,
+              quality: cand.quality,
+              ...ext ? { format: ext } : {}
+            };
+          }
+          return null;
+        };
+        const tryV5Url = async (cand, conceptMode) => {
+          const resp = await this.client.request({
+            path: "/v5/url",
+            method: "GET",
+            router: "trackercdn.kugou.com",
+            params: {
+              album_id: plan.albumId || 0,
+              area_code: 1,
+              hash: cand.hash,
+              ssa_flag: "is_fromtrack",
+              version: KG_TRACKER_VER,
+              page_id: conceptMode ? 967177915 : 151369488,
+              quality: cand.kgQuality,
+              album_audio_id: plan.mixsongid || 0,
+              behavior: "play",
+              pid: conceptMode ? 411 : 2,
+              cmd: 26,
+              pidversion: 3001,
+              IsFreePart: settings.allowTrialFallback ? 1 : 0,
+              ppage_id: conceptMode ? "356753938,823673182,967485191" : "463467626,350369493,788954147",
+              cdnBackup: 1,
+              module: "",
+              clientver: KG_TRACKER_VER
+            },
+            encryptType: conceptMode ? "concept" : "android",
+            encryptKey: true,
+            liteSignKey: conceptMode,
+            session,
+            credential,
+            operation,
+            permissionContext: "解析酷狗音乐音频播放地址"
+          }).catch((err2) => {
+            if (err2 && typeof err2 === "object" && (err2.code === "AUTH_EXPIRED" || err2.code === "PERMISSION_DENIED")) {
+              throw err2;
+            }
+            return null;
+          });
+          lastStatus = Number(resp?.status ?? lastStatus);
+          if (Array.isArray(resp?.fail_process) || Number(resp?.priv_status) > 0 || lastStatus === 2 || lastStatus === 3) {
+            sawVipBlock = true;
+          }
+          const urls = [
+            ...Array.isArray(resp?.url) ? resp.url : typeof resp?.url === "string" ? [resp.url] : [],
+            ...Array.isArray(resp?.backupUrl) ? resp.backupUrl : []
+          ].map((u) => ensureHttpsUrl(u)).filter(Boolean);
+          if (!urls.length) return null;
+          const ext = String(resp?.extName || "");
+          const bitRate = Number(resp?.bitRate || 0);
+          const timeLen = Number(resp?.timeLength || 0);
+          if (isPreviewClip(urls[0], timeLen)) {
+            sawVipBlock = true;
+            return null;
+          }
+          if (isSilentMp3Downgrade(cand.quality, ext, bitRate, urls[0])) {
+            this.client.log("debug", "[playback] 拦截上游高音质静默降级为 MP3，继续尝试高权通道", {
+              candidateQuality: cand.quality,
+              kgQuality: cand.kgQuality,
+              returnedExt: ext,
+              returnedBitRate: bitRate,
+              conceptMode
+            });
+            return null;
+          }
+          this.client.log(
+            "info",
+            `[playback] 酷狗音频流解析成功 (/v5/url${conceptMode ? " concept" : ""})`,
+            {
+              hashPrefix: cand.hash.slice(0, 10),
+              requestedQuality: requestedQuality || "320k",
+              actualQuality: cand.quality,
+              kgQuality: cand.kgQuality,
+              extName: ext,
+              bitRate,
+              signedIn: Boolean(session)
+            }
+          );
+          return {
+            url: urls[0],
+            quality: cand.quality,
+            ...ext ? { format: ext } : {}
+          };
+        };
+        for (const cand of candidates) {
+          if (session && LOSSLESS_OR_SPATIAL_QUALITIES.has(cand.quality)) {
+            const viaPriv = await tryV6PrivUrl(cand);
+            if (viaPriv) return viaPriv;
+            const viaStd = await tryV5Url(cand, false);
+            if (viaStd) return viaStd;
+            const viaConcept = await tryV5Url(cand, true);
+            if (viaConcept) return viaConcept;
+          } else {
+            const viaStd = await tryV5Url(cand, false);
+            if (viaStd) return viaStd;
+            if (session) {
+              const viaConcept = await tryV5Url(cand, true);
+              if (viaConcept) return viaConcept;
+              const viaPriv = await tryV6PrivUrl(cand);
+              if (viaPriv) return viaPriv;
             }
           }
-          if (settings.preferCloudDrive) {
-            const cloudUrl = await this.tryResolveCloudUrl(
-              plan.baseHash,
-              plan.mixsongid,
-              plan.audioId,
-              plan.title,
-              session,
-              credential,
-              operation
-            );
-            if (cloudUrl) {
-              return {
-                url: cloudUrl,
-                quality: "320k"
-              };
-            }
+        }
+        if (session && settings.preferCloudDrive) {
+          const cloudUrl = await this.tryResolveCloudUrl(
+            plan.baseHash,
+            plan.mixsongid,
+            plan.audioId,
+            plan.title,
+            session,
+            credential,
+            operation
+          );
+          if (cloudUrl) {
+            this.client.log("info", "[playback] 标准版权受限，成功回退至酷狗个人音乐云盘直链", {
+              hashPrefix: plan.baseHash.slice(0, 10)
+            });
+            return {
+              url: cloudUrl,
+              quality: "320k"
+            };
           }
         }
         return null;
@@ -16556,6 +17292,12 @@ const __ceru_entry = (() => {
           url: resolved.url
         };
       }
+      this.client.log("warn", "[playback] 未能解析酷狗歌曲可用音频流", {
+        hashPrefix: plan.baseHash.slice(0, 10),
+        requestedQuality: requestedQuality || "320k",
+        lastStatus,
+        sawVipBlock
+      });
       const activeSess = await this.auth.getActiveSession();
       if (!activeSess && sawVipBlock) {
         return failureHelper({
@@ -16987,7 +17729,7 @@ const __ceru_entry = (() => {
       const task = (async () => {
         const hint = this.getPlaylistSummaryHint(playlistId);
         const resolved = await this.resolveGlobalCollectionId(playlistId, operation);
-        const targetListId = options?.listid ?? resolved.listid ?? hint?.listid;
+        const targetListId = options?.listid ?? resolved.listid ?? (hint?.owned ? hint.listid : void 0);
         if (targetListId) {
           const result = await this.auth.withAuthRetry(operation, async ({ session, credential }) => {
             const resp = await this.client.request({
@@ -17017,7 +17759,7 @@ const __ceru_entry = (() => {
               const t = normalizeKgSong(raw);
               if (t) tracks2.push(t);
             }
-            await this.catalog.enrichMissingTrackCovers(tracks2, operation);
+            await this.catalog.enrichTracksFull(tracks2, operation);
             return {
               summary: hint,
               tracks: tracks2,
@@ -17048,7 +17790,7 @@ const __ceru_entry = (() => {
           const rawSongs2 = Array.isArray(h5?.list?.list?.info) ? h5.list.list.info : [];
           const total2 = Number(h5?.list?.list?.total || infoNode?.songcount || rawSongs2.length);
           const tracks2 = rawSongs2.map((r) => normalizeKgSong(r)).filter((x2) => Boolean(x2));
-          await this.catalog.enrichMissingTrackCovers(tracks2, operation);
+          await this.catalog.enrichTracksFull(tracks2, operation);
           const summary2 = normalizeKgPlaylist({ ...infoNode, specialid: Number(gid) }) || hint;
           if (summary2) this.rememberPlaylistSummary(summary2);
           const resObj = {
@@ -17103,7 +17845,7 @@ const __ceru_entry = (() => {
           const t = normalizeKgSong(raw);
           if (t) tracks.push(t);
         }
-        await this.catalog.enrichMissingTrackCovers(tracks, operation);
+        await this.catalog.enrichTracksFull(tracks, operation);
         const out = {
           summary: summary || void 0,
           tracks,
@@ -17269,7 +18011,7 @@ const __ceru_entry = (() => {
           const t = normalizeKgSong(raw);
           if (t) tracks.push(t);
         }
-        await this.catalog.enrichMissingTrackCovers(tracks, operation);
+        await this.catalog.enrichTracksFull(tracks, operation);
         if (tracks.length > 0) {
           this.cachedDaily = { userid: session.userid, tracks, fetchedAt: Date.now() };
         }
@@ -17339,7 +18081,7 @@ const __ceru_entry = (() => {
             out.push(t);
           }
         }
-        await this.catalog.enrichMissingTrackCovers(out, operation);
+        await this.catalog.enrichTracksFull(out, operation);
         return out;
       });
       if (tracks.length > 0) {
@@ -17372,7 +18114,7 @@ const __ceru_entry = (() => {
         const t = normalizeKgSong(raw);
         if (t) tracks.push(t);
       }
-      await this.catalog.enrichMissingTrackCovers(tracks, operation);
+      await this.catalog.enrichTracksFull(tracks, operation);
       if (tracks.length > 0) {
         this.cachedNewSongs.set(areaRankId, { tracks, fetchedAt: Date.now() });
       }
@@ -17479,7 +18221,7 @@ const __ceru_entry = (() => {
           if (t) out.push(t);
         }
         if (out.length > 0) {
-          await this.catalog.enrichMissingTrackCovers(out, operation);
+          await this.catalog.enrichTracksFull(out, operation);
           return out;
         }
         return [];
@@ -17524,7 +18266,7 @@ const __ceru_entry = (() => {
           if (t) out.push(t);
         }
         if (out.length > 0) {
-          await this.catalog.enrichMissingTrackCovers(out, operation);
+          await this.catalog.enrichTracksFull(out, operation);
           return out;
         }
       }
@@ -18663,7 +19405,10 @@ const __ceru_entry = (() => {
           await libraryApi.listUserPlaylists(op).then((lists) => {
             cachedUserPlaylists = lists;
             lastPlaylistsSyncAt = Date.now();
-          }).catch(() => {
+          }).catch((err2) => {
+            client.log("warn", "[hub] 刷新用户歌单列表失败", {
+              message: err2 instanceof Error ? err2.message : String(err2)
+            });
           });
         }
         if (targetTab === "library" && (!cachedCloudSummary || now - lastCloudSyncAt >= 12e4 || options?.forcePlaylists)) {
@@ -18674,14 +19419,20 @@ const __ceru_entry = (() => {
               maxSizeBytes: cloud.maxSizeBytes
             };
             lastCloudSyncAt = Date.now();
-          }).catch(() => {
+          }).catch((err2) => {
+            client.log("warn", "[hub] 预取个人云盘容量摘要失败", {
+              message: err2 instanceof Error ? err2.message : String(err2)
+            });
           });
         }
         if (targetTab === "report" && (options?.forceReport || !cachedListeningReport || now - lastReportSyncAt >= 45e3)) {
           await listeningService.fetchListeningReport(cachedUserPlaylists.length, op).then((rep) => {
             cachedListeningReport = rep;
             lastReportSyncAt = Date.now();
-          }).catch(() => {
+          }).catch((err2) => {
+            client.log("warn", "[hub] 刷新听歌等级报告失败", {
+              message: err2 instanceof Error ? err2.message : String(err2)
+            });
           });
         }
       }
@@ -18764,50 +19515,211 @@ const __ceru_entry = (() => {
     syncService.setOnLibraryMutated(() => {
       scheduleSilentPlaylistsRefresh(500);
     });
+    const SAFE_LOG_INPUT_KEYS = [
+      "tab",
+      "activeTab",
+      "id",
+      "listid",
+      "playlistId",
+      "localPlaylistId",
+      "targetListId",
+      "albumId",
+      "idOrKeyword",
+      "keyword",
+      "query",
+      "hash",
+      "page",
+      "pagesize",
+      "limit",
+      "areaId",
+      "mode",
+      "channel",
+      "liked",
+      "removeStale",
+      "force",
+      "section",
+      "action"
+    ];
+    const SILENT_SUCCESS_ACTIONS = /* @__PURE__ */ new Set([
+      "ui.toast",
+      "library.visible",
+      "hub.poll",
+      "radio.status",
+      "login.state",
+      "settings.state"
+    ]);
+    function summarizeSafeInput(input) {
+      if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+      const rec = input;
+      const out = {};
+      for (const k of SAFE_LOG_INPUT_KEYS) {
+        const val = rec[k];
+        if (val === void 0 || val === null || val === "") continue;
+        if (typeof val === "string") {
+          out[k] = val.length > 80 ? `${val.slice(0, 80)}…` : val;
+        } else if (typeof val === "number" || typeof val === "boolean") {
+          out[k] = val;
+        }
+      }
+      if (!out.id && rec.ref && typeof rec.ref === "object") {
+        const refId = rec.ref.id;
+        if (typeof refId === "string" && refId) out.refId = refId;
+      }
+      if (Array.isArray(rec.refs)) {
+        out.refsCount = rec.refs.length;
+      }
+      return out;
+    }
+    function summarizeSafeResult(res) {
+      if (!res || typeof res !== "object") return {};
+      if (Array.isArray(res)) return { items: res.length };
+      const r = res;
+      const out = {};
+      if (typeof r.ok === "boolean") out.ok = r.ok;
+      if (typeof r.count === "number") out.count = r.count;
+      if (typeof r.total === "number") out.total = r.total;
+      if (typeof r.totalEstimate === "number") out.total = r.totalEstimate;
+      if (typeof r.hasMore === "boolean") out.hasMore = r.hasMore;
+      if (typeof r.quality === "string") out.quality = r.quality;
+      if (Array.isArray(r.items)) out.items = r.items.length;
+      if (Array.isArray(r.tracks)) out.tracks = r.tracks.length;
+      if (Array.isArray(r.list)) out.list = r.list.length;
+      if (Array.isArray(r.topTracks)) out.topTracks = r.topTracks.length;
+      if (Array.isArray(r.albums)) out.albums = r.albums.length;
+      if (Array.isArray(r.artists)) out.artists = r.artists.length;
+      return out;
+    }
+    async function runWithPluginLog(scopeTag, meta, op, fn, opts) {
+      const startedAt = Date.now();
+      try {
+        const res = await fn();
+        if (!opts?.silentSuccess) {
+          client.log("info", `${scopeTag} 完成`, {
+            ...meta,
+            ...summarizeSafeResult(res),
+            elapsedMs: Date.now() - startedAt
+          });
+        }
+        return res;
+      } catch (err2) {
+        const elapsedMs = Date.now() - startedAt;
+        const aborted = Boolean(op?.signal?.aborted) || err2 instanceof Error && (err2.name === "AbortError" || /abort|cancel/i.test(err2.message));
+        const errCode = err2 instanceof KgApiError ? err2.code : aborted ? "ABORTED" : "ERROR";
+        const message = err2 instanceof Error ? err2.message : String(err2);
+        client.log(aborted ? "warn" : "error", `${scopeTag} ${aborted ? "已取消" : "失败"}`, {
+          ...meta,
+          code: errCode,
+          message,
+          elapsedMs
+        });
+        throw err2;
+      }
+    }
     ctx.effects.add(
       ctx.providers.register(PROVIDER_ID, {
         tracks: {
-          suggest: async (query, op) => {
-            const tips = await catalogApi.getSearchTips(query, op);
-            return [
-              ...tips.songs.map((s) => s.artist.name ? `${s.name} - ${s.artist.name}` : s.name),
-              ...tips.artists.map((a) => a.name),
-              ...tips.albums.map((al) => al.artist.name ? `${al.name} - ${al.artist.name}` : al.name),
-              ...tips.playlists.map((p) => p.name)
-            ].slice(0, 12);
-          },
-          hotSearch: async (op) => {
+          suggest: (query, op) => runWithPluginLog(
+            "[provider:tracks.suggest]",
+            { query: String(query || "").slice(0, 60) },
+            op,
+            async () => {
+              const tips = await catalogApi.getSearchTips(query, op);
+              return [
+                ...tips.songs.map((s) => s.artist.name ? `${s.name} - ${s.artist.name}` : s.name),
+                ...tips.artists.map((a) => a.name),
+                ...tips.albums.map(
+                  (al) => al.artist.name ? `${al.name} - ${al.artist.name}` : al.name
+                ),
+                ...tips.playlists.map((p) => p.name)
+              ].slice(0, 12);
+            },
+            { silentSuccess: true }
+          ),
+          hotSearch: (op) => runWithPluginLog("[provider:tracks.hotSearch]", {}, op, async () => {
             const list = await catalogApi.getHotSearch(op);
             return list.map((x2) => x2.keyword);
-          },
-          search: (req, op) => catalogApi.searchTracks(req.query, req.cursor, req.limit ?? 30, op),
-          resolve: (resource, quality, op) => playbackApi.resolveTrack(
-            resource,
-            typeof quality === "string" ? quality : quality?.quality,
+          }),
+          search: (req, op) => runWithPluginLog(
+            "[provider:tracks.search]",
+            { query: req.query, cursor: req.cursor || "1", limit: req.limit ?? 30 },
             op,
-            (fault) => ctx.playback.failure(fault)
+            () => catalogApi.searchTracks(req.query, req.cursor, req.limit ?? 30, op)
           ),
-          lyrics: (resource, op) => playbackApi.getLyrics(resource, op),
-          artwork: (resource, op) => playbackApi.getArtworkUrl(resource, op, 480),
-          artworkHires: (resource, req, op) => playbackApi.getHiresArtworkUrl(resource, req || {}, op)
+          resolve: (resource, quality, op) => {
+            const desiredQuality = typeof quality === "string" ? quality : quality?.quality;
+            return runWithPluginLog(
+              "[provider:tracks.resolve]",
+              { id: resource.id, desiredQuality: desiredQuality || "auto" },
+              op,
+              () => playbackApi.resolveTrack(
+                resource,
+                desiredQuality,
+                op,
+                (fault) => ctx.playback.failure(fault)
+              )
+            );
+          },
+          lyrics: (resource, op) => runWithPluginLog(
+            "[provider:tracks.lyrics]",
+            { id: resource.id },
+            op,
+            () => playbackApi.getLyrics(resource, op)
+          ),
+          artwork: (resource, op) => runWithPluginLog(
+            "[provider:tracks.artwork]",
+            { id: resource.id },
+            op,
+            () => playbackApi.getArtworkUrl(resource, op, 480),
+            { silentSuccess: true }
+          ),
+          artworkHires: (resource, req, op) => runWithPluginLog(
+            "[provider:tracks.artworkHires]",
+            { id: resource.id },
+            op,
+            () => playbackApi.getHiresArtworkUrl(resource, req || {}, op),
+            { silentSuccess: true }
+          )
         },
         playlists: {
-          categories: (op) => playlistApi.getCategories(op),
-          list: (categoryRef, cursor, op) => playlistApi.listPlaylists(categoryRef, cursor, op, 30),
-          search: (req, op) => catalogApi.searchPlaylists(req.query, req.cursor, req.limit ?? 30, op),
-          get: (resource, cursor, op) => playlistApi.getPlaylistContentPage(
-            resource.id,
-            typeof cursor === "string" ? cursor : cursor?.cursor,
-            op
-          )
+          categories: (op) => runWithPluginLog(
+            "[provider:playlists.categories]",
+            {},
+            op,
+            () => playlistApi.getCategories(op)
+          ),
+          list: (categoryRef, cursor, op) => runWithPluginLog(
+            "[provider:playlists.list]",
+            { categoryId: categoryRef?.id || "all", cursor: cursor || "1" },
+            op,
+            () => playlistApi.listPlaylists(categoryRef, cursor, op, 30)
+          ),
+          search: (req, op) => runWithPluginLog(
+            "[provider:playlists.search]",
+            { query: req.query, cursor: req.cursor || "1", limit: req.limit ?? 30 },
+            op,
+            () => catalogApi.searchPlaylists(req.query, req.cursor, req.limit ?? 30, op)
+          ),
+          get: (resource, cursor, op) => {
+            const cur = typeof cursor === "string" ? cursor : cursor?.cursor;
+            return runWithPluginLog(
+              "[provider:playlists.get]",
+              { id: resource.id, cursor: cur || "1" },
+              op,
+              () => playlistApi.getPlaylistContentPage(resource.id, cur, op)
+            );
+          }
         },
         charts: {
-          list: (op) => catalogApi.getCharts(op),
-          getTracks: (resource, cursor, op) => catalogApi.getChartTracks(
-            resource.id,
-            typeof cursor === "string" ? cursor : cursor?.cursor,
-            op
-          )
+          list: (op) => runWithPluginLog("[provider:charts.list]", {}, op, () => catalogApi.getCharts(op)),
+          getTracks: (resource, cursor, op) => {
+            const cur = typeof cursor === "string" ? cursor : cursor?.cursor;
+            return runWithPluginLog(
+              "[provider:charts.getTracks]",
+              { id: resource.id, cursor: cur || "1" },
+              op,
+              () => catalogApi.getChartTracks(resource.id, cur, op)
+            );
+          }
         }
       })
     );
@@ -18969,14 +19881,17 @@ const __ceru_entry = (() => {
           }
         },
         history: {
-          async list(account, request, op) {
-            return listeningService.fetchAccountHistoryPage(request?.cursor, op, {
+          list: (account, request, op) => runWithPluginLog(
+            "[account:history.list]",
+            { connectionId: account.id, cursor: request?.cursor || "1" },
+            op,
+            () => listeningService.fetchAccountHistoryPage(request?.cursor, op, {
               accountScoped: true,
               connectionId: account.id
-            });
-          }
+            })
+          )
         },
-        async profile(account, op) {
+        profile: (account, op) => runWithPluginLog("[account:profile]", { connectionId: account.id }, op, async () => {
           const { profile } = await authManager.bindSessionToConnection(
             account.id,
             account.credential,
@@ -18989,11 +19904,14 @@ const __ceru_entry = (() => {
           void ctx.entries.invalidate().catch(() => {
           });
           return profile;
-        },
-        async validate(account, op) {
-          return authManager.validateConnection(account.id, account.credential, op);
-        },
-        async logout(account, op) {
+        }),
+        validate: (account, op) => runWithPluginLog(
+          "[account:validate]",
+          { connectionId: account.id },
+          op,
+          () => authManager.validateConnection(account.id, account.credential, op)
+        ),
+        logout: (account, op) => runWithPluginLog("[account:logout]", { connectionId: account.id }, op, async () => {
           stopStandaloneReloginPolling();
           standaloneReloginOpen = false;
           standaloneReloginPending = null;
@@ -19010,23 +19928,28 @@ const __ceru_entry = (() => {
           });
           void ctx.entries.invalidate().catch(() => {
           });
-        }
+        })
       })
     );
     ctx.effects.add(
       ctx.playlistImporters.register(IMPORTER_ID, {
-        async getTracks(request, op) {
-          const parsedId = await playlistApi.parsePlaylistInput(request.value, op);
-          const page = Math.max(1, Number.parseInt(request.cursor || "1", 10) || 1);
-          const limit = Math.max(1, Math.min(100, Number(request.limit) || 100));
-          const res = await playlistApi.fetchPlaylistPage(parsedId, page, limit, op);
-          return {
-            items: res.tracks.map((t) => toSdkTrackItem(t)),
-            ...res.total > 0 ? { totalEstimate: res.total } : {},
-            ...res.hasMore ? { nextCursor: String(page + 1) } : {},
-            ...res.summary ? { name: res.summary.name } : {}
-          };
-        }
+        getTracks: (request, op) => runWithPluginLog(
+          "[importer:kg-playlist]",
+          { cursor: request.cursor || "1", limit: request.limit ?? 100 },
+          op,
+          async () => {
+            const parsedId = await playlistApi.parsePlaylistInput(request.value, op);
+            const page = Math.max(1, Number.parseInt(request.cursor || "1", 10) || 1);
+            const limit = Math.max(1, Math.min(100, Number(request.limit) || 100));
+            const res = await playlistApi.fetchPlaylistPage(parsedId, page, limit, op);
+            return {
+              items: res.tracks.map((t) => toSdkTrackItem(t)),
+              ...res.total > 0 ? { totalEstimate: res.total } : {},
+              ...res.hasMore ? { nextCursor: String(page + 1) } : {},
+              ...res.summary ? { name: res.summary.name } : {}
+            };
+          }
+        )
       })
     );
     ctx.effects.add(
@@ -19173,7 +20096,16 @@ const __ceru_entry = (() => {
       }
     }
     function registerAction(id, handler) {
-      ctx.effects.add(ctx.actions.register(id, handler));
+      const silentSuccess = SILENT_SUCCESS_ACTIONS.has(id);
+      ctx.effects.add(
+        ctx.actions.register(id, ((input, op) => runWithPluginLog(
+          `[action:${id}]`,
+          summarizeSafeInput(input),
+          op,
+          () => handler(input, op),
+          { silentSuccess }
+        )))
+      );
     }
     async function replaceAndPlayRefs(rawRefs, selectedRef, op) {
       const validRefs = rawRefs.filter(
@@ -19296,19 +20228,27 @@ const __ceru_entry = (() => {
     });
     registerAction("album.list", async (input, op) => {
       const song = input?.song || input?.songInfo || input || {};
-      const albumId = String(
-        song?.albumId || song?.album_id || song?.metadata?.album?.id || getCachedTrackByHash(String(song?.hash || song?.songmid || ""))?.albumId || ""
+      const fallbackHash = String(
+        input?.hash || song?.hash || song?.songmid || song?.ref?.id || song?.pluginResource?.id || ""
       ).trim();
-      if (!albumId || albumId === "0") return { list: [], total: 0 };
+      const albumId = String(
+        input?.albumId || input?.id || song?.albumId || song?.album_id || song?.albumMid || song?.metadata?.album?.id || getCachedTrackByHash(fallbackHash)?.albumId || ""
+      ).trim();
+      if ((!albumId || albumId === "0") && !fallbackHash) {
+        return { list: [], tracks: [], total: 0 };
+      }
       const detail = await catalogApi.getAlbumDetail(
         albumId,
         op,
         Number(input?.page) || 1,
-        Number(input?.limit) || 50
+        Number(input?.limit) || 50,
+        fallbackHash
       );
+      const items = detail.tracks.map((t) => toSdkTrackItem(t));
       return {
         album: detail.album,
-        list: detail.tracks.map((t) => toSdkTrackItem(t)),
+        list: items,
+        tracks: items,
         total: detail.total
       };
     });
@@ -19721,7 +20661,14 @@ const __ceru_entry = (() => {
     });
     registerAction("hub.exploreAlbum", async (input, op) => {
       const albumId = String(input?.albumId || input?.id || "").trim();
-      const detail = await catalogApi.getAlbumDetail(albumId, op);
+      const fallbackHash = String(input?.hash || input?.trackHash || "").trim();
+      const detail = await catalogApi.getAlbumDetail(
+        albumId,
+        op,
+        Number(input?.page) || 1,
+        Number(input?.limit) || 100,
+        fallbackHash
+      );
       const serialized = {
         album: detail.album,
         tracks: detail.tracks.map(toHubTrack)
@@ -19731,7 +20678,14 @@ const __ceru_entry = (() => {
     });
     registerAction("hub.fetchAlbumDetail", async (input, op) => {
       const albumId = String(input?.albumId || input?.id || "").trim();
-      const detail = await catalogApi.getAlbumDetail(albumId, op);
+      const fallbackHash = String(input?.hash || input?.trackHash || "").trim();
+      const detail = await catalogApi.getAlbumDetail(
+        albumId,
+        op,
+        Number(input?.page) || 1,
+        Number(input?.limit) || 100,
+        fallbackHash
+      );
       return {
         album: detail.album,
         tracks: detail.tracks.map(toHubTrack)
@@ -19772,7 +20726,14 @@ const __ceru_entry = (() => {
     registerAction("hub.deleteKgPlaylist", async (input, op) => {
       const listid = Number(input?.listid || 0);
       await libraryApi.deletePlaylist(listid, op);
-      await refreshHubState(op, {}, { forcePlaylists: true }).catch(() => {
+      cachedUserPlaylists = cachedUserPlaylists.filter((p) => p.listid !== listid);
+      lastPlaylistsSyncAt = 0;
+      playlistApi.invalidatePlaylistCache();
+      await refreshHubState(
+        op,
+        { kgPlaylists: cachedUserPlaylists },
+        { forcePlaylists: true }
+      ).catch(() => {
       });
       return { ok: true };
     });
@@ -19801,95 +20762,108 @@ const __ceru_entry = (() => {
       const st = await publishSettingsViewState();
       return st;
     });
-    ctx.effects.add(
-      ctx.aiTools.register("ai.daily", async (input, op) => {
-        const section = String(input?.section || "all");
-        const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10));
-        const sess = await authManager.getActiveSession();
-        const [daily, radar, newSongs, hot] = await Promise.all([
-          (section === "all" || section === "daily") && sess ? recommendService.fetchDailyRecommend(op).catch(() => []) : Promise.resolve([]),
-          section === "all" || section === "radar" ? recommendService.fetchStyleRadar(op).catch(() => []) : Promise.resolve([]),
-          section === "all" || section === "new" ? recommendService.fetchNewSongs(0, op, limit).catch(() => []) : Promise.resolve([]),
-          section === "all" || section === "hot" ? catalogApi.getHotSearch(op).catch(() => []) : Promise.resolve([])
-        ]);
-        const fmt = (list) => list.slice(0, limit).map((t) => ({
+    function registerAiTool(id, handler) {
+      ctx.effects.add(
+        ctx.aiTools.register(
+          id,
+          (input, op) => runWithPluginLog(
+            `[aiTool:${id}]`,
+            summarizeSafeInput(input),
+            op,
+            () => handler(input, op)
+          )
+        )
+      );
+    }
+    registerAiTool("ai.daily", async (input, op) => {
+      const section = String(input?.section || "all");
+      const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10));
+      const sess = await authManager.getActiveSession();
+      const [daily, radar, newSongs, hot] = await Promise.all([
+        (section === "all" || section === "daily") && sess ? recommendService.fetchDailyRecommend(op).catch(() => []) : Promise.resolve([]),
+        section === "all" || section === "radar" ? recommendService.fetchStyleRadar(op).catch(() => []) : Promise.resolve([]),
+        section === "all" || section === "new" ? recommendService.fetchNewSongs(0, op, limit).catch(() => []) : Promise.resolve([]),
+        section === "all" || section === "hot" ? catalogApi.getHotSearch(op).catch(() => []) : Promise.resolve([])
+      ]);
+      const fmt = (list) => list.slice(0, limit).map((t) => ({
+        hash: t.hash,
+        title: t.title,
+        artist: t.artists.map((a) => a.name).join("、"),
+        album: t.albumTitle
+      }));
+      return {
+        signedIn: Boolean(sess),
+        ...daily.length ? { dailyRecommend: fmt(daily) } : {},
+        ...radar.length ? { styleRadar: fmt(radar) } : {},
+        ...newSongs.length ? { newSongs: fmt(newSongs) } : {},
+        ...hot.length ? { hotSearch: hot.slice(0, limit) } : {}
+      };
+    });
+    registerAiTool("ai.radio", async (input, op) => {
+      const action = String(input?.action || "start");
+      if (action === "status") {
+        return radioController.getSnapshot();
+      }
+      if (action === "stop") {
+        return await radioController.stop(true, op);
+      }
+      const mode = input?.mode === "ai" ? "ai" : input?.mode === "current" ? "current" : "fm";
+      return await radioController.start(mode, op);
+    });
+    registerAiTool("ai.artist", async (input, op) => {
+      const keyword = String(input?.keyword || "").trim();
+      const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10));
+      const detail = await catalogApi.getArtistDetail(keyword, op, limit);
+      return {
+        artist: detail.artist,
+        topTracks: detail.topTracks.slice(0, limit).map((t) => ({
           hash: t.hash,
           title: t.title,
           artist: t.artists.map((a) => a.name).join("、"),
           album: t.albumTitle
-        }));
-        return {
-          signedIn: Boolean(sess),
-          ...daily.length ? { dailyRecommend: fmt(daily) } : {},
-          ...radar.length ? { styleRadar: fmt(radar) } : {},
-          ...newSongs.length ? { newSongs: fmt(newSongs) } : {},
-          ...hot.length ? { hotSearch: hot.slice(0, limit) } : {}
-        };
-      })
-    );
-    ctx.effects.add(
-      ctx.aiTools.register("ai.radio", async (input, op) => {
-        const action = String(input?.action || "start");
-        if (action === "status") {
-          return radioController.getSnapshot();
-        }
-        if (action === "stop") {
-          return await radioController.stop(true, op);
-        }
-        const mode = input?.mode === "ai" ? "ai" : input?.mode === "current" ? "current" : "fm";
-        return await radioController.start(mode, op);
-      })
-    );
-    ctx.effects.add(
-      ctx.aiTools.register("ai.artist", async (input, op) => {
-        const keyword = String(input?.keyword || "").trim();
-        const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10));
-        const detail = await catalogApi.getArtistDetail(keyword, op, limit);
-        return {
-          artist: detail.artist,
-          topTracks: detail.topTracks.slice(0, limit).map((t) => ({
-            hash: t.hash,
-            title: t.title,
-            artist: t.artists.map((a) => a.name).join("、"),
-            album: t.albumTitle
-          })),
-          albums: detail.albums.slice(0, 10)
-        };
-      })
-    );
-    ctx.effects.add(
-      ctx.aiTools.register("ai.syncLikes", async (input, op) => {
-        const removeStale = Boolean(input?.removeStale);
-        const res = await syncService.syncKgFavoritesToLocal(removeStale, op);
-        return res;
-      })
-    );
-    ctx.effects.add(
-      ctx.aiTools.register("ai.listeningReport", async (input, op) => {
-        const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10));
-        const report = await listeningService.fetchListeningReport(
-          cachedUserPlaylists.length,
-          op
-        );
-        return {
-          level: report.level,
-          totalMinutes: report.totalMinutes,
-          todayMinutes: report.todayMinutes,
-          topArtistName: report.topArtistName || null,
-          recentTracks: report.recentTracks.slice(0, limit).map((t) => ({
-            hash: t.hash,
-            title: t.title,
-            artist: t.artist
-          })),
-          rankTracks: report.rankTracks.slice(0, limit).map((t) => ({
-            hash: t.hash,
-            title: t.title,
-            artist: t.artist,
-            playCount: t.playCount || null
-          }))
-        };
-      })
-    );
+        })),
+        albums: detail.albums.slice(0, 10)
+      };
+    });
+    registerAiTool("ai.syncLikes", async (input, op) => {
+      const removeStale = Boolean(input?.removeStale);
+      const res = await syncService.syncKgFavoritesToLocal(removeStale, op);
+      return res;
+    });
+    registerAiTool("ai.listeningReport", async (input, op) => {
+      const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10));
+      const report = await listeningService.fetchListeningReport(
+        cachedUserPlaylists.length,
+        op
+      );
+      return {
+        level: report.level,
+        totalMinutes: report.totalMinutes,
+        todayMinutes: report.todayMinutes,
+        topArtistName: report.topArtistName || null,
+        recentTracks: report.recentTracks.slice(0, limit).map((t) => ({
+          hash: t.hash,
+          title: t.title,
+          artist: t.artist
+        })),
+        rankTracks: report.rankTracks.slice(0, limit).map((t) => ({
+          hash: t.hash,
+          title: t.title,
+          artist: t.artist,
+          playCount: t.playCount || null
+        }))
+      };
+    });
+    const bootSession = await authManager.getActiveSession().catch(() => null);
+    const bootDevice = client.getDevice();
+    client.log("info", "[boot] 酷狗音乐插件 v1.0.1 已激活就绪", {
+      providerId: PROVIDER_ID,
+      signedIn: Boolean(bootSession),
+      userid: bootSession?.userid || "",
+      vipLevel: bootSession?.vipLevel || "FREE",
+      dfidReady: Boolean(bootDevice?.dfid && bootDevice.dfid !== "-"),
+      dfidVerified: Boolean(bootDevice?.dfidVerified)
+    });
   });
   return __toCommonJS(index_exports);
 })();
@@ -20520,7 +21494,7 @@ var __ceru_component3 = /* @__PURE__ */ _defineComponent3({
 });
 __ceru_component3.__scopeId = "data-v-225b339634fc";
 var LoginModal_default = __ceru_component3;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-login-shell[data-v-225b339634fc] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 14px;\n  padding: 12px 14px 10px;\n}\n.am-relogin-reason[data-v-225b339634fc] {\n  width: 100%;\n  padding: 8px 12px;\n  border-radius: 10px;\n  border: 1px solid color-mix(in srgb, var(--am-gold) 32%, transparent);\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n  font-size: 12px;\n  line-height: 1.45;\n  text-align: center;\n}\n.am-login-tabs[data-v-225b339634fc] {\n  display: flex;\n  justify-content: center;\n  width: 100%;\n}\n.am-qr-stage[data-v-225b339634fc] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n}\n.am-qr-card[data-v-225b339634fc] {\n  position: relative;\n  width: 196px;\n  height: 196px;\n  padding: 12px;\n  border-radius: 18px;\n  background: #ffffff;\n  box-shadow: var(--am-cover-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n}\n.am-qr-img[data-v-225b339634fc] {\n  width: 100%;\n  height: 100%;\n  object-fit: contain;\n  display: block;\n}\n.am-qr-placeholder[data-v-225b339634fc] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  color: #71717a;\n  font-size: 12px;\n}\n.am-qr-mask[data-v-225b339634fc] {\n  position: absolute;\n  inset: 0;\n  background: rgba(255, 255, 255, 0.92);\n  backdrop-filter: blur(8px);\n  -webkit-backdrop-filter: blur(8px);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 7px;\n  padding: 14px;\n  text-align: center;\n  color: #18181b;\n  font-size: 12.5px;\n}\n.am-qr-mask.ok[data-v-225b339634fc] {\n  color: #059669;\n}\n.am-cookie-stage[data-v-225b339634fc] {\n  width: 100%;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.am-login-hint[data-v-225b339634fc] {\n  margin: 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  text-align: center;\n  line-height: 1.45;\n}\n.am-login-hint.err[data-v-225b339634fc] {\n  color: var(--am-danger);\n}\n.am-login-foot[data-v-225b339634fc] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  color: var(--am-fg-muted);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(LoginModal_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-login-shell[data-v-225b339634fc] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 14px;\n  padding: 12px 14px 10px;\n}\n.am-relogin-reason[data-v-225b339634fc] {\n  width: 100%;\n  padding: 8px 12px;\n  border-radius: 10px;\n  border: 1px solid color-mix(in srgb, var(--am-gold) 32%, transparent);\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n  font-size: 12px;\n  line-height: 1.45;\n  text-align: center;\n}\n.am-login-tabs[data-v-225b339634fc] {\n  display: flex;\n  justify-content: center;\n  width: 100%;\n}\n.am-qr-stage[data-v-225b339634fc] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n}\n.am-qr-card[data-v-225b339634fc] {\n  position: relative;\n  width: 196px;\n  height: 196px;\n  padding: 12px;\n  border-radius: 18px;\n  background: #ffffff;\n  box-shadow: var(--am-cover-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n}\n.am-qr-img[data-v-225b339634fc] {\n  width: 100%;\n  height: 100%;\n  object-fit: contain;\n  display: block;\n}\n.am-qr-placeholder[data-v-225b339634fc] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 8px;\n  color: #71717a;\n  font-size: 12px;\n}\n.am-qr-mask[data-v-225b339634fc] {\n  position: absolute;\n  inset: 0;\n  background: rgba(255, 255, 255, 0.92);\n  backdrop-filter: blur(8px);\n  -webkit-backdrop-filter: blur(8px);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 7px;\n  padding: 14px;\n  text-align: center;\n  color: #18181b;\n  font-size: 12.5px;\n}\n.am-qr-mask.ok[data-v-225b339634fc] {\n  color: #059669;\n}\n.am-cookie-stage[data-v-225b339634fc] {\n  width: 100%;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.am-login-hint[data-v-225b339634fc] {\n  margin: 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  text-align: center;\n  line-height: 1.45;\n}\n.am-login-hint.err[data-v-225b339634fc] {\n  color: var(--am-danger);\n}\n.am-login-foot[data-v-225b339634fc] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  color: var(--am-fg-muted);\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(LoginModal_default,bridge);};};
 
 // Visible plugin surface: recommend
 const ViewRecommendSurface = /* @ceru-self-contained */ function ViewRecommendSurface(__ceruDeps){
@@ -21506,12 +22480,12 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
                     -1
                     /* CACHED */
                   )),
-                  __props.track.albumMid ? (_openBlock5(), _createElementBlock5(
+                  __props.track.albumMid || __props.track.hash ? (_openBlock5(), _createElementBlock5(
                     "span",
                     {
                       key: 0,
                       class: "am-link",
-                      onClick: _cache[1] || (_cache[1] = _withModifiers3(($event) => emit("openAlbum", __props.track.albumMid, __props.track.albumTitle, __props.track.artworkUrl, __props.track.artist), ["stop"]))
+                      onClick: _cache[1] || (_cache[1] = _withModifiers3(($event) => emit("openAlbum", __props.track.albumMid || "", __props.track.albumTitle, __props.track.artworkUrl, __props.track.artist), ["stop"]))
                     },
                     _toDisplayString4(__props.track.albumTitle),
                     1
@@ -21552,7 +22526,7 @@ var __ceru_component5 = /* @__PURE__ */ _defineComponent5({
     };
   }
 });
-__ceru_component5.__scopeId = "data-v-bf1c2aa48217";
+__ceru_component5.__scopeId = "data-v-72fbc81b5410";
 var TrackRow_default = __ceru_component5;
 function toPlainJson(value) {
   if (value === null || typeof value !== "object") {
@@ -22667,7 +23641,7 @@ var __ceru_component6 = /* @__PURE__ */ _defineComponent6({
 });
 __ceru_component6.__scopeId = "data-v-acf43e60e37d";
 var DiscoverRecommendView_default = __ceru_component6;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-expired-strip[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  flex-wrap: wrap;\n  margin-bottom: 14px;\n  padding: 12px 16px;\n  border-radius: 14px;\n  border: 1px solid color-mix(in srgb, var(--am-gold) 36%, var(--am-border));\n  background: var(--am-gold-soft);\n}\n.am-expired-copy[data-v-acf43e60e37d] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n.am-expired-copy strong[data-v-acf43e60e37d] {\n  font-size: 13.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n}\n.am-expired-copy span[data-v-acf43e60e37d] {\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n}\n.am-discover-topbar[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n}\n.am-discover-greeting[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: baseline;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-greeting-title[data-v-acf43e60e37d] {\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n}\n.am-skeleton-grid[data-v-acf43e60e37d],\n.am-station-grid[data-v-acf43e60e37d] {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n@media (max-width: 960px) {\n  .am-skeleton-grid[data-v-acf43e60e37d],\n  .am-station-grid[data-v-acf43e60e37d] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-skeleton-station[data-v-acf43e60e37d] {\n  height: 168px;\n  border-radius: 16px;\n  background: var(--am-muted-surface);\n  animation: pulse-acf43e60e37d 1.5s ease-in-out infinite;\n}\n@keyframes pulse-acf43e60e37d {\n  0%, 100% {\n    opacity: 0.55;\n  }\n  50% {\n    opacity: 0.9;\n  }\n}\n.am-station-card[data-v-acf43e60e37d] {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  min-height: 170px;\n  padding: 18px 18px 15px;\n  border-radius: 16px;\n  color: #ffffff;\n  overflow: hidden;\n  cursor: pointer;\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 240ms var(--am-spring), box-shadow 240ms var(--am-spring);\n}\n.am-station-card[data-v-acf43e60e37d]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 16px;\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);\n  pointer-events: none;\n}\n.am-station-card[data-v-acf43e60e37d]:hover {\n  transform: translateY(-2.5px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-station-card[data-v-acf43e60e37d]:active {\n  transform: scale(0.988);\n}\n.am-station-card.daily[data-v-acf43e60e37d] {\n  background:\n    linear-gradient(\n      135deg,\n      #0f766e 0%,\n      #115e59 48%,\n      #134e4a 100%);\n}\n.am-station-card.radio[data-v-acf43e60e37d] {\n  background:\n    linear-gradient(\n      135deg,\n      #be123c 0%,\n      #9f1239 52%,\n      #4c0519 100%);\n}\n.am-station-card.radio.live[data-v-acf43e60e37d] {\n  background:\n    linear-gradient(\n      135deg,\n      #e11d48 0%,\n      #be123c 55%,\n      #881337 100%);\n}\n.am-station-card.radar[data-v-acf43e60e37d] {\n  background:\n    linear-gradient(\n      135deg,\n      #1d4ed8 0%,\n      #1e40af 52%,\n      #172554 100%);\n}\n.am-station-top[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 14px;\n}\n.am-station-eyebrow[data-v-acf43e60e37d] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 10.5px;\n  font-weight: 700;\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n  color: rgba(255, 255, 255, 0.76);\n}\n.am-station-name[data-v-acf43e60e37d] {\n  margin: 6px 0 4px;\n  font-size: 19px;\n  font-weight: 730;\n  letter-spacing: -0.022em;\n  line-height: 1.25;\n}\n.am-station-caption[data-v-acf43e60e37d] {\n  margin: 0;\n  font-size: 12.2px;\n  line-height: 1.45;\n  color: rgba(255, 255, 255, 0.8);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n.am-mosaic[data-v-acf43e60e37d] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  grid-template-rows: 1fr 1fr;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-mosaic img[data-v-acf43e60e37d],\n.am-single-art img[data-v-acf43e60e37d] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-single-art[data-v-acf43e60e37d] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-station-foot[data-v-acf43e60e37d] {\n  margin-top: 14px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.am-station-meta[data-v-acf43e60e37d] {\n  font-size: 11.5px;\n  font-weight: 560;\n  color: rgba(255, 255, 255, 0.78);\n}\n.am-station-chip-group[data-v-acf43e60e37d] {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n.am-station-chip[data-v-acf43e60e37d] {\n  height: 28px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.2);\n  background: rgba(255, 255, 255, 0.14);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: #ffffff;\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 580;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition: background-color 160ms ease, transform 130ms var(--am-spring);\n}\n.am-station-chip[data-v-acf43e60e37d]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.am-station-chip[data-v-acf43e60e37d]:active:not(:disabled) {\n  transform: scale(0.96);\n}\n.am-station-play[data-v-acf43e60e37d] {\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n  cursor: pointer;\n  transition: transform 180ms var(--am-spring), background-color 160ms ease;\n}\n.am-station-card:hover .am-station-play[data-v-acf43e60e37d] {\n  background: rgba(255, 255, 255, 0.34);\n  transform: scale(1.06);\n}\n.am-shelf-left[data-v-acf43e60e37d],\n.am-shelf-right[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-area-pills[data-v-acf43e60e37d] {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n.am-area-pill[data-v-acf43e60e37d] {\n  height: 26px;\n  padding: 0 10px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 560;\n  cursor: pointer;\n  transition:\n    background-color 150ms ease,\n    border-color 150ms ease,\n    color 150ms ease;\n}\n.am-area-pill[data-v-acf43e60e37d]:hover:not(:disabled):not(.active) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-area-pill.active[data-v-acf43e60e37d] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n  color: #ffffff;\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.am-track-row[data-v-bf1c2aa48217] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  max-width: 100%;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-bf1c2aa48217]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-bf1c2aa48217]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-bf1c2aa48217]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-bf1c2aa48217] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-bf1c2aa48217] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-bf1c2aa48217] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-bf1c2aa48217] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-bf1c2aa48217] {\n  opacity: 1;\n}\n.am-track-num[data-v-bf1c2aa48217] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-bf1c2aa48217] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-bf1c2aa48217] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-bf1c2aa48217] {\n  display: block;\n}\n.am-track-body[data-v-bf1c2aa48217] {\n  flex: 1;\n  min-width: 0;\n  contain: inline-size;\n}\n.am-track-title-line[data-v-bf1c2aa48217] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-bf1c2aa48217] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-bf1c2aa48217] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-bf1c2aa48217] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-bf1c2aa48217]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-bf1c2aa48217] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-bf1c2aa48217],\n.am-track-row:focus-within .am-track-more[data-v-bf1c2aa48217] {\n  opacity: 1;\n}\n.am-track-more[data-v-bf1c2aa48217]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-bf1c2aa48217] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n.am-art-card[data-v-accac22828ab] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-accac22828ab] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-accac22828ab]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-accac22828ab] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-accac22828ab] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-accac22828ab] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-accac22828ab] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-top-actions[data-v-accac22828ab] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-accac22828ab] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-accac22828ab]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-accac22828ab]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-accac22828ab] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-play[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-accac22828ab]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-accac22828ab] {\n  animation: amSpin-accac22828ab 0.8s linear infinite;\n}\n@keyframes amSpin-accac22828ab {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-accac22828ab] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-accac22828ab] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-accac22828ab] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(DiscoverRecommendView_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-expired-strip[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  flex-wrap: wrap;\n  margin-bottom: 14px;\n  padding: 12px 16px;\n  border-radius: 14px;\n  border: 1px solid color-mix(in srgb, var(--am-gold) 36%, var(--am-border));\n  background: var(--am-gold-soft);\n}\n.am-expired-copy[data-v-acf43e60e37d] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n.am-expired-copy strong[data-v-acf43e60e37d] {\n  font-size: 13.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n}\n.am-expired-copy span[data-v-acf43e60e37d] {\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n}\n.am-discover-topbar[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n}\n.am-discover-greeting[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: baseline;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-greeting-title[data-v-acf43e60e37d] {\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n}\n.am-skeleton-grid[data-v-acf43e60e37d],\n.am-station-grid[data-v-acf43e60e37d] {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n@media (max-width: 960px) {\n  .am-skeleton-grid[data-v-acf43e60e37d],\n  .am-station-grid[data-v-acf43e60e37d] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-skeleton-station[data-v-acf43e60e37d] {\n  height: 168px;\n  border-radius: 16px;\n  background: var(--am-muted-surface);\n  animation: pulse-acf43e60e37d 1.5s ease-in-out infinite;\n}\n@keyframes pulse-acf43e60e37d {\n  0%, 100% {\n    opacity: 0.55;\n  }\n  50% {\n    opacity: 0.9;\n  }\n}\n.am-station-card[data-v-acf43e60e37d] {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  min-height: 170px;\n  padding: 18px 18px 15px;\n  border-radius: 16px;\n  color: #ffffff;\n  overflow: hidden;\n  cursor: pointer;\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 240ms var(--am-spring), box-shadow 240ms var(--am-spring);\n}\n.am-station-card[data-v-acf43e60e37d]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 16px;\n  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);\n  pointer-events: none;\n}\n.am-station-card[data-v-acf43e60e37d]:hover {\n  transform: translateY(-2.5px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-station-card[data-v-acf43e60e37d]:active {\n  transform: scale(0.988);\n}\n.am-station-card.daily[data-v-acf43e60e37d] {\n  background:\n    linear-gradient(\n      135deg,\n      #0f766e 0%,\n      #115e59 48%,\n      #134e4a 100%);\n}\n.am-station-card.radio[data-v-acf43e60e37d] {\n  background:\n    linear-gradient(\n      135deg,\n      #be123c 0%,\n      #9f1239 52%,\n      #4c0519 100%);\n}\n.am-station-card.radio.live[data-v-acf43e60e37d] {\n  background:\n    linear-gradient(\n      135deg,\n      #e11d48 0%,\n      #be123c 55%,\n      #881337 100%);\n}\n.am-station-card.radar[data-v-acf43e60e37d] {\n  background:\n    linear-gradient(\n      135deg,\n      #1d4ed8 0%,\n      #1e40af 52%,\n      #172554 100%);\n}\n.am-station-top[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 14px;\n}\n.am-station-eyebrow[data-v-acf43e60e37d] {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 10.5px;\n  font-weight: 700;\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n  color: rgba(255, 255, 255, 0.76);\n}\n.am-station-name[data-v-acf43e60e37d] {\n  margin: 6px 0 4px;\n  font-size: 19px;\n  font-weight: 730;\n  letter-spacing: -0.022em;\n  line-height: 1.25;\n}\n.am-station-caption[data-v-acf43e60e37d] {\n  margin: 0;\n  font-size: 12.2px;\n  line-height: 1.45;\n  color: rgba(255, 255, 255, 0.8);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n.am-mosaic[data-v-acf43e60e37d] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  grid-template-rows: 1fr 1fr;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-mosaic img[data-v-acf43e60e37d],\n.am-single-art img[data-v-acf43e60e37d] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-single-art[data-v-acf43e60e37d] {\n  width: 68px;\n  height: 68px;\n  border-radius: 11px;\n  overflow: hidden;\n  flex-shrink: 0;\n  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);\n}\n.am-station-foot[data-v-acf43e60e37d] {\n  margin-top: 14px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n.am-station-meta[data-v-acf43e60e37d] {\n  font-size: 11.5px;\n  font-weight: 560;\n  color: rgba(255, 255, 255, 0.78);\n}\n.am-station-chip-group[data-v-acf43e60e37d] {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n.am-station-chip[data-v-acf43e60e37d] {\n  height: 28px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.2);\n  background: rgba(255, 255, 255, 0.14);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: #ffffff;\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 580;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition: background-color 160ms ease, transform 130ms var(--am-spring);\n}\n.am-station-chip[data-v-acf43e60e37d]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.am-station-chip[data-v-acf43e60e37d]:active:not(:disabled) {\n  transform: scale(0.96);\n}\n.am-station-play[data-v-acf43e60e37d] {\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n  cursor: pointer;\n  transition: transform 180ms var(--am-spring), background-color 160ms ease;\n}\n.am-station-card:hover .am-station-play[data-v-acf43e60e37d] {\n  background: rgba(255, 255, 255, 0.34);\n  transform: scale(1.06);\n}\n.am-shelf-left[data-v-acf43e60e37d],\n.am-shelf-right[data-v-acf43e60e37d] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-area-pills[data-v-acf43e60e37d] {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-wrap: wrap;\n}\n.am-area-pill[data-v-acf43e60e37d] {\n  height: 26px;\n  padding: 0 10px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 560;\n  cursor: pointer;\n  transition:\n    background-color 150ms ease,\n    border-color 150ms ease,\n    color 150ms ease;\n}\n.am-area-pill[data-v-acf43e60e37d]:hover:not(:disabled):not(.active) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-area-pill.active[data-v-acf43e60e37d] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n  color: #ffffff;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.am-track-row[data-v-72fbc81b5410] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  max-width: 100%;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-72fbc81b5410]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-72fbc81b5410]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-72fbc81b5410]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-72fbc81b5410] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-72fbc81b5410] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-72fbc81b5410] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-72fbc81b5410] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-72fbc81b5410] {\n  opacity: 1;\n}\n.am-track-num[data-v-72fbc81b5410] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-72fbc81b5410] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-72fbc81b5410] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-72fbc81b5410] {\n  display: block;\n}\n.am-track-body[data-v-72fbc81b5410] {\n  flex: 1;\n  min-width: 0;\n  contain: inline-size;\n}\n.am-track-title-line[data-v-72fbc81b5410] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-72fbc81b5410] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-72fbc81b5410] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-72fbc81b5410] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-72fbc81b5410]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-72fbc81b5410] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-72fbc81b5410],\n.am-track-row:focus-within .am-track-more[data-v-72fbc81b5410] {\n  opacity: 1;\n}\n.am-track-more[data-v-72fbc81b5410]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-72fbc81b5410] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n.am-art-card[data-v-accac22828ab] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-accac22828ab] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-accac22828ab]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-accac22828ab] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-accac22828ab] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-accac22828ab] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-accac22828ab] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-top-actions[data-v-accac22828ab] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-accac22828ab] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-accac22828ab]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-accac22828ab]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-accac22828ab] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-play[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-accac22828ab]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-accac22828ab] {\n  animation: amSpin-accac22828ab 0.8s linear infinite;\n}\n@keyframes amSpin-accac22828ab {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-accac22828ab] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-accac22828ab] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-accac22828ab] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(DiscoverRecommendView_default,bridge);};};
 
 // Visible plugin surface: hub
 const ViewHubSurface = /* @ceru-self-contained */ function ViewHubSurface(__ceruDeps){
@@ -23864,12 +24838,12 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
                     -1
                     /* CACHED */
                   )),
-                  __props.track.albumMid ? (_openBlock7(), _createElementBlock7(
+                  __props.track.albumMid || __props.track.hash ? (_openBlock7(), _createElementBlock7(
                     "span",
                     {
                       key: 0,
                       class: "am-link",
-                      onClick: _cache[1] || (_cache[1] = _withModifiers4(($event) => emit("openAlbum", __props.track.albumMid, __props.track.albumTitle, __props.track.artworkUrl, __props.track.artist), ["stop"]))
+                      onClick: _cache[1] || (_cache[1] = _withModifiers4(($event) => emit("openAlbum", __props.track.albumMid || "", __props.track.albumTitle, __props.track.artworkUrl, __props.track.artist), ["stop"]))
                     },
                     _toDisplayString5(__props.track.albumTitle),
                     1
@@ -23910,7 +24884,7 @@ var __ceru_component7 = /* @__PURE__ */ _defineComponent7({
     };
   }
 });
-__ceru_component7.__scopeId = "data-v-bf1c2aa48217";
+__ceru_component7.__scopeId = "data-v-72fbc81b5410";
 var TrackRow_default = __ceru_component7;
 var _hoisted_18 = {
   key: 0,
@@ -24345,7 +25319,9 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     const startRadioAction = useAction("radio.start");
     const stopRadioAction = useAction("radio.stop");
     const fetchArtistDetailAction = useAction("hub.fetchArtistDetail");
-    const fetchAlbumDetailAction = useAction("hub.fetchAlbumDetail");
+    const fetchAlbumDetailAction = useAction(
+      "hub.fetchAlbumDetail"
+    );
     const searchArtistsAlbumsAction = useAction("hub.searchArtistsAlbums");
     const pullPlaylistToLocalAction = useAction("hub.pullPlaylistToLocal");
     const pushLocalToKgAction = useAction("hub.pushLocalToKg");
@@ -24778,7 +25754,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         loadingMore: false
       };
       try {
-        const res = await fetchCloudTracksAction({ page: 1, pagesize: 50 });
+        const res = await fetchCloudTracksAction({ page: 1, pagesize: 30 });
         if (cloudDetail.value) {
           cloudDetail.value.count = res.count;
           cloudDetail.value.sizeBytes = res.sizeBytes;
@@ -24804,7 +25780,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
       try {
         const res = await fetchCloudTracksAction({
           page: nextPage,
-          pagesize: 50
+          pagesize: 30
         });
         if (cloudDetail.value) {
           const seen = new Set(cur.tracks.map((t) => t.id));
@@ -24875,7 +25851,8 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
       }
     }
     async function openAlbumDetailView(seed, opts) {
-      if (!seed.id) return;
+      const viewKeyId = String(seed.id || seed.hash || "").trim();
+      if (!viewKeyId) return;
       if (opts?.fromTab) {
         saveCurrentStageScroll();
         crossTabOrigin.value = {
@@ -24903,7 +25880,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
       artistDetail.value = null;
       albumDetail.value = {
         album: {
-          id: seed.id,
+          id: viewKeyId,
           title: seed.title,
           artistName: seed.artistName || "",
           artistId: seed.artistId,
@@ -24913,17 +25890,21 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
         loading: true
       };
       try {
-        const res = await fetchAlbumDetailAction({ albumId: seed.id });
-        if (albumDetail.value?.album.id === seed.id) {
+        const res = await fetchAlbumDetailAction({
+          albumId: seed.id || "",
+          ...seed.hash ? { hash: seed.hash } : {}
+        });
+        if (albumDetail.value?.album.id === viewKeyId) {
           albumDetail.value.album = {
             ...res.album,
+            id: res.album.id || viewKeyId,
             artworkUrl: res.album.artworkUrl || seed.artworkUrl || ""
           };
           albumDetail.value.tracks = res.tracks || [];
           albumDetail.value.loading = false;
         }
       } catch (err) {
-        if (albumDetail.value?.album.id === seed.id) albumDetail.value.loading = false;
+        if (albumDetail.value?.album.id === viewKeyId) albumDetail.value.loading = false;
         notify("error", err);
       }
     }
@@ -25060,7 +26041,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
             id: "album",
             label: track.albumTitle ? `\u67E5\u770B\u4E13\u8F91 \xB7 ${track.albumTitle}` : "\u67E5\u770B\u4E13\u8F91",
             icon: markRaw(Disc3),
-            disabled: !track.albumMid
+            disabled: !track.albumMid && !track.hash
           },
           { id: "copy", label: "\u590D\u5236\u6B4C\u66F2\u4FE1\u606F", icon: markRaw(Copy), dividerBefore: true }
         ],
@@ -25093,10 +26074,11 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
             );
           },
           album: () => {
-            if (!track.albumMid) return;
+            if (!track.albumMid && !track.hash) return;
             void openAlbumDetailView(
               {
-                id: track.albumMid,
+                id: track.albumMid || "",
+                hash: track.hash,
                 title: track.albumTitle || track.title,
                 artistName: track.artist,
                 artworkUrl: track.artworkUrl
@@ -25596,6 +26578,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         onOpenAlbum: (id, title, cover, artist) => openAlbumDetailView(
                           {
                             id,
+                            hash: track.hash,
                             title: title || track.albumTitle,
                             artistName: artist || track.artist,
                             artworkUrl: cover || track.artworkUrl
@@ -25767,6 +26750,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                         onOpenAlbum: (id, title, cover, artist) => openAlbumDetailView(
                           {
                             id,
+                            hash: track.hash,
                             title: title || track.albumTitle,
                             artistName: artist || track.artist,
                             artworkUrl: cover || track.artworkUrl
@@ -25957,6 +26941,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                               onOpenAlbum: (id, title, cover, artist) => openAlbumDetailView(
                                 {
                                   id,
+                                  hash: track.hash,
                                   title: title || track.albumTitle,
                                   artistName: artist || track.artist,
                                   artistId: artistDetail.value.artist.id,
@@ -26779,6 +27764,7 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                                   onOpenAlbum: (id, title, cover, artist) => openAlbumDetailView(
                                     {
                                       id,
+                                      hash: track.hash,
                                       title: title || track.albumTitle,
                                       artistName: artist || track.artist,
                                       artworkUrl: cover || track.artworkUrl
@@ -26955,13 +27941,14 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
                       _: 1
                       /* STABLE */
                     }),
-                    _unref6(state).currentPlaying.albumId ? (_openBlock9(), _createBlock5(UiButton_default, {
+                    _unref6(state).currentPlaying.albumId || _unref6(state).currentPlaying.trackId ? (_openBlock9(), _createBlock5(UiButton_default, {
                       key: 0,
                       variant: "outline",
                       size: "sm",
                       pill: "",
                       onClick: _cache[30] || (_cache[30] = ($event) => openAlbumDetailView({
-                        id: _unref6(state).currentPlaying.albumId,
+                        id: _unref6(state).currentPlaying.albumId || "",
+                        hash: _unref6(state).currentPlaying.trackId,
                         title: _unref6(state).currentPlaying.albumTitle || "\u6240\u5C5E\u4E13\u8F91",
                         artistName: _unref6(state).currentPlaying.artistName,
                         artworkUrl: _unref6(state).currentPlaying.artworkUrl
@@ -27595,9 +28582,9 @@ var __ceru_component9 = /* @__PURE__ */ _defineComponent9({
     };
   }
 });
-__ceru_component9.__scopeId = "data-v-7862623a09e2";
+__ceru_component9.__scopeId = "data-v-15c8296e2fb5";
 var MusicHubDrawer_default = __ceru_component9;
-return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-hub-sticky[data-v-7862623a09e2] {\n  position: sticky;\n  top: 0;\n  z-index: 20;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  background: var(--am-header-glass);\n  backdrop-filter: blur(22px) saturate(180%);\n  -webkit-backdrop-filter: blur(22px) saturate(180%);\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-hub-sticky-inner[data-v-7862623a09e2] {\n  width: 100%;\n  padding: 13px 2rem;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n}\n@media (max-width: 780px) {\n  .am-hub-sticky-inner[data-v-7862623a09e2] {\n    padding: 12px 18px;\n  }\n}\n.am-profile-chip[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n}\n.am-profile-avatar[data-v-7862623a09e2] {\n  width: 40px;\n  height: 40px;\n  border-radius: 50%;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);\n}\n.am-profile-avatar.fallback[data-v-7862623a09e2] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-profile-meta[data-v-7862623a09e2] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-profile-name-row[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  flex-wrap: wrap;\n}\n.am-profile-name[data-v-7862623a09e2] {\n  font-size: 14.5px;\n  font-weight: 670;\n  letter-spacing: -0.01em;\n  color: var(--am-fg);\n}\n.am-profile-sub[data-v-7862623a09e2] {\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  margin-top: 1px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n.am-hub-nav-right[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-live-radio-pill[data-v-7862623a09e2] {\n  height: 30px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid var(--am-danger-soft);\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: transform 140ms var(--am-spring);\n}\n.am-live-radio-pill[data-v-7862623a09e2]:hover {\n  transform: scale(1.02);\n}\n.am-tab-body[data-v-7862623a09e2] {\n  padding-top: 18px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n}\n.am-library-toolbar[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  margin-bottom: 16px;\n  flex-wrap: wrap;\n}\n.am-filter-pills[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n.am-pill[data-v-7862623a09e2] {\n  height: 30px;\n  padding: 0 13px;\n  border-radius: 999px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  cursor: pointer;\n  transition: background-color 160ms var(--am-spring), color 160ms ease;\n}\n.am-pill[data-v-7862623a09e2]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-pill.active[data-v-7862623a09e2] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n  font-weight: 630;\n}\n.am-library-actions[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-cloud-entry[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 13px 16px;\n  margin-bottom: 20px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  cursor: pointer;\n  min-width: 0;\n  transition: border-color 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-cloud-entry[data-v-7862623a09e2]:hover {\n  border-color: color-mix(in srgb, var(--am-accent) 40%, var(--am-border));\n  transform: translateY(-1px);\n}\n.am-cloud-left[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  min-width: 0;\n}\n.am-cloud-icon[data-v-7862623a09e2] {\n  width: 38px;\n  height: 38px;\n  border-radius: 10px;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  flex-shrink: 0;\n}\n.am-cloud-info[data-v-7862623a09e2] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n.am-cloud-info strong[data-v-7862623a09e2] {\n  font-size: 13.5px;\n  color: var(--am-fg);\n}\n.am-cloud-info span[data-v-7862623a09e2] {\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n}\n.am-fg-muted[data-v-7862623a09e2] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-empty-box[data-v-7862623a09e2] {\n  margin-top: 24px;\n  padding: 48px 24px;\n  border-radius: 18px;\n  border: 1px dashed var(--am-border-strong);\n  background: var(--am-surface);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  gap: 10px;\n  color: var(--am-fg-secondary);\n}\n.am-empty-box h3[data-v-7862623a09e2] {\n  margin: 4px 0 0;\n  font-size: 16.5px;\n  font-weight: 670;\n  color: var(--am-fg);\n}\n.am-empty-box p[data-v-7862623a09e2] {\n  margin: 0;\n  max-width: 460px;\n  font-size: 13px;\n  line-height: 1.55;\n}\n.am-empty-actions[data-v-7862623a09e2] {\n  margin-top: 6px;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-empty-inline[data-v-7862623a09e2] {\n  margin-top: 18px;\n  padding: 28px 16px;\n  border-radius: 14px;\n  background: var(--am-muted-surface);\n  text-align: center;\n  font-size: 13px;\n  color: var(--am-fg-muted);\n}\n.am-spotlight-header[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  margin-bottom: 18px;\n}\n.am-spotlight-capsule[data-v-7862623a09e2] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n  max-width: 520px;\n  height: 40px;\n  padding: 0 6px 0 13px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-spotlight-capsule.compact[data-v-7862623a09e2] {\n  max-width: 380px;\n  height: 36px;\n}\n.am-spotlight-capsule[data-v-7862623a09e2]:focus-within {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-spotlight-icon[data-v-7862623a09e2] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-spotlight-input[data-v-7862623a09e2] {\n  flex: 1;\n  min-width: 0;\n  height: 100%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13.2px;\n  padding: 0 10px;\n  outline: none;\n}\n.am-spotlight-input[data-v-7862623a09e2]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-spotlight-clear[data-v-7862623a09e2] {\n  width: 24px;\n  height: 24px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-muted);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  margin-right: 4px;\n}\n.am-spotlight-clear[data-v-7862623a09e2]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-spotlight-submit[data-v-7862623a09e2] {\n  height: 28px;\n  padding: 0 12px;\n  border-radius: 8px;\n  border: 0;\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  flex-shrink: 0;\n  transition: opacity 150ms ease, transform 130ms var(--am-spring);\n}\n.am-spotlight-submit[data-v-7862623a09e2]:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n.am-nowplaying-card[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 14px 18px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  flex-wrap: wrap;\n}\n.am-nowplaying-left[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 14px;\n  min-width: 0;\n}\n.am-nowplaying-art[data-v-7862623a09e2] {\n  width: 54px;\n  height: 54px;\n  border-radius: 11px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow);\n}\n.am-nowplaying-art.fallback[data-v-7862623a09e2] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-nowplaying-meta[data-v-7862623a09e2] {\n  min-width: 0;\n}\n.am-nowplaying-eyebrow[data-v-7862623a09e2] {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n  font-weight: 650;\n  color: var(--am-accent);\n}\n.am-nowplaying-title[data-v-7862623a09e2] {\n  margin-top: 2px;\n  font-size: 15px;\n  font-weight: 680;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-sub[data-v-7862623a09e2] {\n  margin-top: 1px;\n  font-size: 12.2px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-actions[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-detail-page[data-v-7862623a09e2] {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.am-breadcrumb-bar[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 14px;\n}\n.am-back-pill[data-v-7862623a09e2] {\n  height: 32px;\n  padding: 0 12px 0 9px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition:\n    background-color 160ms ease,\n    border-color 160ms ease,\n    transform 130ms var(--am-spring);\n}\n.am-back-pill[data-v-7862623a09e2]:hover {\n  background: var(--am-surface-hover);\n  border-color: var(--am-border-strong);\n}\n.am-back-pill[data-v-7862623a09e2]:active {\n  transform: scale(0.97);\n}\n.am-crumb-root[data-v-7862623a09e2] {\n  height: 32px;\n  padding: 0 10px;\n  border-radius: 999px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.2px;\n  cursor: pointer;\n}\n.am-crumb-root[data-v-7862623a09e2]:hover {\n  color: var(--am-fg);\n  background: var(--am-surface-hover);\n}\n.am-editorial-hero[data-v-7862623a09e2] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 26px;\n  padding: 22px 24px;\n  border-radius: 20px;\n  overflow: hidden;\n  background: var(--am-surface);\n  border: 1px solid var(--am-hairline);\n  min-width: 0;\n}\n.am-editorial-glow[data-v-7862623a09e2] {\n  position: absolute;\n  inset: -30%;\n  background-size: cover;\n  background-position: center;\n  filter: blur(56px) saturate(170%);\n  opacity: 0.18;\n  pointer-events: none;\n  z-index: 0;\n}\n@media (max-width: 640px) {\n  .am-editorial-hero[data-v-7862623a09e2] {\n    flex-direction: column;\n    align-items: flex-start;\n    gap: 18px;\n  }\n}\n.am-editorial-art[data-v-7862623a09e2] {\n  position: relative;\n  z-index: 1;\n  width: 146px;\n  height: 146px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-editorial-art.artist[data-v-7862623a09e2] {\n  border-radius: 50%;\n}\n.am-editorial-art.album[data-v-7862623a09e2] {\n  border-radius: 16px;\n}\n.am-editorial-art-fallback[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-editorial-copy[data-v-7862623a09e2] {\n  position: relative;\n  z-index: 1;\n  flex: 1;\n  min-width: 0;\n}\n.am-editorial-eyebrow[data-v-7862623a09e2] {\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  color: var(--am-accent);\n}\n.am-editorial-title[data-v-7862623a09e2] {\n  margin: 5px 0 7px;\n  font-size: 28px;\n  font-weight: 780;\n  letter-spacing: -0.028em;\n  color: var(--am-fg);\n  line-height: 1.18;\n}\n.am-editorial-meta[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 5px;\n  font-size: 13px;\n  font-weight: 520;\n  color: var(--am-fg-secondary);\n}\n.am-author-link[data-v-7862623a09e2] {\n  border: 0;\n  padding: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-weight: 620;\n  cursor: pointer;\n}\n.am-author-link[data-v-7862623a09e2]:hover {\n  text-decoration: underline;\n}\n.am-editorial-bio[data-v-7862623a09e2] {\n  margin: 10px 0 0;\n  max-width: 780px;\n  font-size: 12.6px;\n  line-height: 1.58;\n  color: var(--am-fg-secondary);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  cursor: pointer;\n}\n.am-editorial-bio.expanded[data-v-7862623a09e2] {\n  display: block;\n  -webkit-line-clamp: unset;\n}\n.am-editorial-actions[data-v-7862623a09e2] {\n  margin-top: 16px;\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 10px;\n}\n.am-detail-filter-row[data-v-7862623a09e2] {\n  margin-top: 16px;\n}\n.am-album-tracklist[data-v-7862623a09e2] {\n  margin-top: 18px;\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  max-width: 100%;\n}\n.am-infinite-sentinel[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 16px 0 6px;\n  font-size: 12px;\n  color: var(--am-fg-muted);\n}\n.am-artist-grid[data-v-7862623a09e2] {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));\n  gap: 20px 16px;\n}\n.am-artist-circle-card[data-v-7862623a09e2] {\n  border: 0;\n  background: transparent;\n  padding: 10px 8px;\n  border-radius: 16px;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  cursor: pointer;\n  color: var(--am-fg);\n  font: inherit;\n  min-width: 0;\n  transition: background-color 180ms var(--am-spring), transform 200ms var(--am-spring);\n}\n.am-artist-circle-card[data-v-7862623a09e2]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-2px);\n}\n.am-artist-circle-card img[data-v-7862623a09e2],\n.am-artist-circle-fallback[data-v-7862623a09e2] {\n  width: 102px;\n  height: 102px;\n  border-radius: 50%;\n  object-fit: cover;\n  box-shadow: var(--am-cover-shadow);\n  margin-bottom: 10px;\n  transition: transform 240ms var(--am-spring);\n}\n.am-artist-circle-fallback[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-artist-circle-card:hover img[data-v-7862623a09e2] {\n  transform: scale(1.045);\n}\n.am-artist-cname[data-v-7862623a09e2] {\n  width: 100%;\n  font-size: 13.5px;\n  font-weight: 620;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-artist-csub[data-v-7862623a09e2] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n}\n.am-scrobble-strip[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n  min-width: 0;\n  max-width: 100%;\n  margin-bottom: 14px;\n  padding: 13px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-scrobble-left[data-v-7862623a09e2] {\n  display: flex;\n  align-items: flex-start;\n  gap: 11px;\n  min-width: 0;\n  flex: 1 1 240px;\n}\n.am-scrobble-dot[data-v-7862623a09e2] {\n  width: 9px;\n  height: 9px;\n  border-radius: 999px;\n  margin-top: 5px;\n  flex-shrink: 0;\n  background: var(--am-fg-muted);\n  opacity: 0.45;\n}\n.am-scrobble-dot.active[data-v-7862623a09e2] {\n  background: var(--am-accent);\n  opacity: 1;\n  box-shadow: 0 0 0 4px var(--am-accent-soft);\n}\n.am-scrobble-copy[data-v-7862623a09e2] {\n  min-width: 0;\n}\n.am-scrobble-title[data-v-7862623a09e2] {\n  font-size: 13px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-scrobble-sub[data-v-7862623a09e2] {\n  margin-top: 2px;\n  font-size: 11.8px;\n  color: var(--am-fg-secondary);\n}\n.am-replay-hero-grid[data-v-7862623a09e2] {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n  margin-bottom: 14px;\n  min-width: 0;\n  max-width: 100%;\n}\n@media (max-width: 720px) {\n  .am-replay-hero-grid[data-v-7862623a09e2] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-replay-stat-card[data-v-7862623a09e2] {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 15px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  min-width: 0;\n}\n.am-stat-label[data-v-7862623a09e2] {\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n}\n.am-stat-value[data-v-7862623a09e2] {\n  font-size: 22px;\n  font-weight: 720;\n  color: var(--am-fg);\n}\n.am-stat-value.truncate[data-v-7862623a09e2] {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-stat-progress[data-v-7862623a09e2] {\n  height: 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  overflow: hidden;\n}\n.am-stat-progress-bar[data-v-7862623a09e2] {\n  height: 100%;\n  border-radius: 999px;\n  background: var(--am-accent);\n}\n.am-stat-foot[data-v-7862623a09e2] {\n  font-size: 11.5px;\n  color: var(--am-fg-muted);\n}\n.am-replay-chart-card[data-v-7862623a09e2] {\n  padding: 14px 16px;\n  margin-bottom: 18px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: clip;\n}\n.am-chart-title[data-v-7862623a09e2] {\n  font-size: 13px;\n  font-weight: 620;\n  color: var(--am-fg);\n  margin-bottom: 12px;\n}\n.am-replay-bars[data-v-7862623a09e2] {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n  align-items: end;\n  min-width: 0;\n  max-width: 100%;\n}\n.am-replay-bar-col[data-v-7862623a09e2] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n}\n.am-replay-bar-track[data-v-7862623a09e2] {\n  width: 100%;\n  max-width: 34px;\n  height: 76px;\n  border-radius: 8px;\n  background: var(--am-muted-surface);\n  display: flex;\n  align-items: flex-end;\n  overflow: hidden;\n}\n.am-replay-bar-fill[data-v-7862623a09e2] {\n  width: 100%;\n  border-radius: 8px;\n  background: var(--am-accent);\n  transition: height 0.25s ease;\n}\n.am-replay-bar-val[data-v-7862623a09e2] {\n  font-size: 11px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n}\n.am-replay-bar-lbl[data-v-7862623a09e2] {\n  width: 100%;\n  font-size: 11px;\n  color: var(--am-fg-muted);\n  text-align: center;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-settings-panel[data-v-7862623a09e2] {\n  max-width: 780px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  padding: 4px 20px;\n}\n.am-setting-row[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 16px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-setting-row.last[data-v-7862623a09e2] {\n  border-bottom: 0;\n}\n.am-setting-title[data-v-7862623a09e2] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-setting-desc[data-v-7862623a09e2] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-hub-disclaimer[data-v-7862623a09e2] {\n  max-width: 780px;\n  margin-top: 14px;\n  padding: 14px 18px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n}\n.am-hub-disclaimer-title[data-v-7862623a09e2] {\n  font-size: 12.5px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 5px;\n}\n.am-hub-disclaimer-intro[data-v-7862623a09e2] {\n  margin: 0;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-hub-disclaimer-list[data-v-7862623a09e2] {\n  margin: 6px 0 0;\n  padding-left: 16px;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-hub-disclaimer-list li + li[data-v-7862623a09e2] {\n  margin-top: 2px;\n}\n.am-modal-option-row[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 12px 14px;\n  border-radius: 12px;\n  background: var(--am-muted-surface);\n  cursor: pointer;\n}\n.am-push-studio[data-v-7862623a09e2] {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);\n  gap: 12px;\n  align-items: stretch;\n}\n@media (max-width: 580px) {\n  .am-push-studio[data-v-7862623a09e2] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-push-arrow[data-v-7862623a09e2] {\n    display: none;\n  }\n}\n.am-push-col[data-v-7862623a09e2] {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.am-push-col-title[data-v-7862623a09e2] {\n  font-size: 12px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 8px;\n}\n.am-push-arrow[data-v-7862623a09e2] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n  padding-top: 24px;\n}\n.am-pick-list[data-v-7862623a09e2] {\n  height: 220px;\n  overflow-y: auto;\n  border-radius: 11px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  padding: 4px;\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n.am-pick-item[data-v-7862623a09e2] {\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  padding: 8px 10px;\n  border-radius: 8px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n.am-pick-item[data-v-7862623a09e2]:hover {\n  background: var(--am-surface-hover);\n}\n.am-pick-item.selected[data-v-7862623a09e2] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-pick-main[data-v-7862623a09e2] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-pick-name[data-v-7862623a09e2] {\n  font-size: 12.5px;\n  font-weight: 580;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-pick-sub[data-v-7862623a09e2] {\n  font-size: 11px;\n  opacity: 0.75;\n  margin-top: 1px;\n}\n.am-pick-check[data-v-7862623a09e2] {\n  flex-shrink: 0;\n}\n.am-pick-empty[data-v-7862623a09e2] {\n  padding: 32px 12px;\n  text-align: center;\n  font-size: 12px;\n  color: var(--am-fg-muted);\n}\n\n/* <stdin> */\n.ui-modal-backdrop[data-v-5d844ec0461e] {\n  position: fixed;\n  inset: 0;\n  z-index: 60;\n  background: var(--am-backdrop);\n  backdrop-filter: blur(10px);\n  -webkit-backdrop-filter: blur(10px);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n.ui-modal-panel[data-v-5d844ec0461e] {\n  width: 100%;\n  max-width: 520px;\n  max-height: 85vh;\n  display: flex;\n  flex-direction: column;\n  border-radius: 16px;\n  background: var(--am-surface-solid);\n  border: 1px solid var(--am-border-strong);\n  box-shadow: var(--am-modal-shadow);\n  overflow: hidden;\n}\n.ui-modal-head[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 18px 20px 12px;\n}\n.ui-modal-title[data-v-5d844ec0461e] {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 680;\n  letter-spacing: -0.015em;\n  color: var(--am-fg);\n}\n.ui-modal-desc[data-v-5d844ec0461e] {\n  margin: 4px 0 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  line-height: 1.45;\n}\n.ui-modal-close[data-v-5d844ec0461e] {\n  width: 28px;\n  height: 28px;\n  border-radius: 8px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n.ui-modal-close[data-v-5d844ec0461e]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-modal-body[data-v-5d844ec0461e] {\n  padding: 4px 20px 18px;\n  overflow-y: auto;\n}\n.ui-modal-foot[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n  padding: 12px 20px 16px;\n  border-top: 1px solid var(--am-hairline);\n}\n.ui-modal-anim-enter-active[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active[data-v-5d844ec0461e] {\n  transition: opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-active .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active .ui-modal-panel[data-v-5d844ec0461e] {\n  transition: transform 220ms var(--am-spring), opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-from[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to[data-v-5d844ec0461e] {\n  opacity: 0;\n}\n.ui-modal-anim-enter-from .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to .ui-modal-panel[data-v-5d844ec0461e] {\n  transform: scale(0.955) translateY(6px);\n  opacity: 0;\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.am-art-card[data-v-accac22828ab] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-accac22828ab] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-accac22828ab]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-accac22828ab] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-accac22828ab] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-accac22828ab] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-accac22828ab] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-top-actions[data-v-accac22828ab] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-accac22828ab] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-accac22828ab]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-accac22828ab]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-accac22828ab] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-play[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-accac22828ab]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-accac22828ab] {\n  animation: amSpin-accac22828ab 0.8s linear infinite;\n}\n@keyframes amSpin-accac22828ab {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-accac22828ab] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-accac22828ab] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-accac22828ab] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n.am-skel-list[data-v-b78882ef1743] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n.am-skel-row[data-v-b78882ef1743] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  min-width: 0;\n}\n.am-skel-thumb[data-v-b78882ef1743] {\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  flex-shrink: 0;\n}\n.am-skel-num[data-v-b78882ef1743] {\n  width: 26px;\n  height: 14px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-skel-body[data-v-b78882ef1743] {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.am-skel-line[data-v-b78882ef1743] {\n  border-radius: 5px;\n}\n.am-skel-line.title[data-v-b78882ef1743] {\n  height: 13px;\n}\n.am-skel-line.sub[data-v-b78882ef1743] {\n  height: 10px;\n}\n.am-skel-time[data-v-b78882ef1743] {\n  width: 34px;\n  height: 11px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-shimmer[data-v-b78882ef1743] {\n  background: var(--am-muted-surface);\n  animation: amSkelPulse-b78882ef1743 1.35s ease-in-out infinite;\n}\n@keyframes amSkelPulse-b78882ef1743 {\n  0%, 100% {\n    opacity: 0.45;\n  }\n  50% {\n    opacity: 0.88;\n  }\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.am-track-row[data-v-bf1c2aa48217] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  max-width: 100%;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-bf1c2aa48217]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-bf1c2aa48217]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-bf1c2aa48217]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-bf1c2aa48217] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-bf1c2aa48217] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-bf1c2aa48217] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-bf1c2aa48217] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-bf1c2aa48217] {\n  opacity: 1;\n}\n.am-track-num[data-v-bf1c2aa48217] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-bf1c2aa48217] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-bf1c2aa48217] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-bf1c2aa48217] {\n  display: block;\n}\n.am-track-body[data-v-bf1c2aa48217] {\n  flex: 1;\n  min-width: 0;\n  contain: inline-size;\n}\n.am-track-title-line[data-v-bf1c2aa48217] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-bf1c2aa48217] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-bf1c2aa48217] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-bf1c2aa48217] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-bf1c2aa48217]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-bf1c2aa48217] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-bf1c2aa48217],\n.am-track-row:focus-within .am-track-more[data-v-bf1c2aa48217] {\n  opacity: 1;\n}\n.am-track-more[data-v-bf1c2aa48217]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-bf1c2aa48217] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(MusicHubDrawer_default,bridge);};};
+return function(bridge){const style=bridge.root.ownerDocument.createElement("style");style.textContent="/* <stdin> */\n.am-hub-sticky[data-v-15c8296e2fb5] {\n  position: sticky;\n  top: 0;\n  z-index: 20;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  background: var(--am-header-glass);\n  backdrop-filter: blur(22px) saturate(180%);\n  -webkit-backdrop-filter: blur(22px) saturate(180%);\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-hub-sticky-inner[data-v-15c8296e2fb5] {\n  width: 100%;\n  padding: 13px 2rem;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n}\n@media (max-width: 780px) {\n  .am-hub-sticky-inner[data-v-15c8296e2fb5] {\n    padding: 12px 18px;\n  }\n}\n.am-profile-chip[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 11px;\n  min-width: 0;\n}\n.am-profile-avatar[data-v-15c8296e2fb5] {\n  width: 40px;\n  height: 40px;\n  border-radius: 50%;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);\n}\n.am-profile-avatar.fallback[data-v-15c8296e2fb5] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-profile-meta[data-v-15c8296e2fb5] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-profile-name-row[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  flex-wrap: wrap;\n}\n.am-profile-name[data-v-15c8296e2fb5] {\n  font-size: 14.5px;\n  font-weight: 670;\n  letter-spacing: -0.01em;\n  color: var(--am-fg);\n}\n.am-profile-sub[data-v-15c8296e2fb5] {\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n  margin-top: 1px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n.am-hub-nav-right[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-live-radio-pill[data-v-15c8296e2fb5] {\n  height: 30px;\n  padding: 0 11px;\n  border-radius: 999px;\n  border: 1px solid var(--am-danger-soft);\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n  font: inherit;\n  font-size: 11.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: transform 140ms var(--am-spring);\n}\n.am-live-radio-pill[data-v-15c8296e2fb5]:hover {\n  transform: scale(1.02);\n}\n.am-tab-body[data-v-15c8296e2fb5] {\n  padding-top: 18px;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n}\n.am-library-toolbar[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 14px;\n  margin-bottom: 16px;\n  flex-wrap: wrap;\n}\n.am-filter-pills[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n.am-pill[data-v-15c8296e2fb5] {\n  height: 30px;\n  padding: 0 13px;\n  border-radius: 999px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  cursor: pointer;\n  transition: background-color 160ms var(--am-spring), color 160ms ease;\n}\n.am-pill[data-v-15c8296e2fb5]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-pill.active[data-v-15c8296e2fb5] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n  font-weight: 630;\n}\n.am-library-actions[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-cloud-entry[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 13px 16px;\n  margin-bottom: 20px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  cursor: pointer;\n  min-width: 0;\n  transition: border-color 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-cloud-entry[data-v-15c8296e2fb5]:hover {\n  border-color: color-mix(in srgb, var(--am-accent) 40%, var(--am-border));\n  transform: translateY(-1px);\n}\n.am-cloud-left[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  min-width: 0;\n}\n.am-cloud-icon[data-v-15c8296e2fb5] {\n  width: 38px;\n  height: 38px;\n  border-radius: 10px;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  flex-shrink: 0;\n}\n.am-cloud-info[data-v-15c8296e2fb5] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n.am-cloud-info strong[data-v-15c8296e2fb5] {\n  font-size: 13.5px;\n  color: var(--am-fg);\n}\n.am-cloud-info span[data-v-15c8296e2fb5] {\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n}\n.am-fg-muted[data-v-15c8296e2fb5] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-empty-box[data-v-15c8296e2fb5] {\n  margin-top: 24px;\n  padding: 48px 24px;\n  border-radius: 18px;\n  border: 1px dashed var(--am-border-strong);\n  background: var(--am-surface);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  gap: 10px;\n  color: var(--am-fg-secondary);\n}\n.am-empty-box h3[data-v-15c8296e2fb5] {\n  margin: 4px 0 0;\n  font-size: 16.5px;\n  font-weight: 670;\n  color: var(--am-fg);\n}\n.am-empty-box p[data-v-15c8296e2fb5] {\n  margin: 0;\n  max-width: 460px;\n  font-size: 13px;\n  line-height: 1.55;\n}\n.am-empty-actions[data-v-15c8296e2fb5] {\n  margin-top: 6px;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n.am-empty-inline[data-v-15c8296e2fb5] {\n  margin-top: 18px;\n  padding: 28px 16px;\n  border-radius: 14px;\n  background: var(--am-muted-surface);\n  text-align: center;\n  font-size: 13px;\n  color: var(--am-fg-muted);\n}\n.am-spotlight-header[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  margin-bottom: 18px;\n}\n.am-spotlight-capsule[data-v-15c8296e2fb5] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n  max-width: 520px;\n  height: 40px;\n  padding: 0 6px 0 13px;\n  border-radius: 12px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-spotlight-capsule.compact[data-v-15c8296e2fb5] {\n  max-width: 380px;\n  height: 36px;\n}\n.am-spotlight-capsule[data-v-15c8296e2fb5]:focus-within {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-spotlight-icon[data-v-15c8296e2fb5] {\n  color: var(--am-fg-muted);\n  flex-shrink: 0;\n}\n.am-spotlight-input[data-v-15c8296e2fb5] {\n  flex: 1;\n  min-width: 0;\n  height: 100%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13.2px;\n  padding: 0 10px;\n  outline: none;\n}\n.am-spotlight-input[data-v-15c8296e2fb5]::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-spotlight-clear[data-v-15c8296e2fb5] {\n  width: 24px;\n  height: 24px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-muted);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  margin-right: 4px;\n}\n.am-spotlight-clear[data-v-15c8296e2fb5]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.am-spotlight-submit[data-v-15c8296e2fb5] {\n  height: 28px;\n  padding: 0 12px;\n  border-radius: 8px;\n  border: 0;\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 600;\n  cursor: pointer;\n  flex-shrink: 0;\n  transition: opacity 150ms ease, transform 130ms var(--am-spring);\n}\n.am-spotlight-submit[data-v-15c8296e2fb5]:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n.am-nowplaying-card[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 14px 18px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  flex-wrap: wrap;\n}\n.am-nowplaying-left[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 14px;\n  min-width: 0;\n}\n.am-nowplaying-art[data-v-15c8296e2fb5] {\n  width: 54px;\n  height: 54px;\n  border-radius: 11px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow);\n}\n.am-nowplaying-art.fallback[data-v-15c8296e2fb5] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.am-nowplaying-meta[data-v-15c8296e2fb5] {\n  min-width: 0;\n}\n.am-nowplaying-eyebrow[data-v-15c8296e2fb5] {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11px;\n  font-weight: 650;\n  color: var(--am-accent);\n}\n.am-nowplaying-title[data-v-15c8296e2fb5] {\n  margin-top: 2px;\n  font-size: 15px;\n  font-weight: 680;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-sub[data-v-15c8296e2fb5] {\n  margin-top: 1px;\n  font-size: 12.2px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-nowplaying-actions[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n.am-detail-page[data-v-15c8296e2fb5] {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.am-breadcrumb-bar[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 14px;\n}\n.am-back-pill[data-v-15c8296e2fb5] {\n  height: 32px;\n  padding: 0 12px 0 9px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  cursor: pointer;\n  transition:\n    background-color 160ms ease,\n    border-color 160ms ease,\n    transform 130ms var(--am-spring);\n}\n.am-back-pill[data-v-15c8296e2fb5]:hover {\n  background: var(--am-surface-hover);\n  border-color: var(--am-border-strong);\n}\n.am-back-pill[data-v-15c8296e2fb5]:active {\n  transform: scale(0.97);\n}\n.am-crumb-root[data-v-15c8296e2fb5] {\n  height: 32px;\n  padding: 0 10px;\n  border-radius: 999px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  font: inherit;\n  font-size: 12.2px;\n  cursor: pointer;\n}\n.am-crumb-root[data-v-15c8296e2fb5]:hover {\n  color: var(--am-fg);\n  background: var(--am-surface-hover);\n}\n.am-editorial-hero[data-v-15c8296e2fb5] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 26px;\n  padding: 22px 24px;\n  border-radius: 20px;\n  overflow: hidden;\n  background: var(--am-surface);\n  border: 1px solid var(--am-hairline);\n  min-width: 0;\n}\n.am-editorial-glow[data-v-15c8296e2fb5] {\n  position: absolute;\n  inset: -30%;\n  background-size: cover;\n  background-position: center;\n  filter: blur(56px) saturate(170%);\n  opacity: 0.18;\n  pointer-events: none;\n  z-index: 0;\n}\n@media (max-width: 640px) {\n  .am-editorial-hero[data-v-15c8296e2fb5] {\n    flex-direction: column;\n    align-items: flex-start;\n    gap: 18px;\n  }\n}\n.am-editorial-art[data-v-15c8296e2fb5] {\n  position: relative;\n  z-index: 1;\n  width: 146px;\n  height: 146px;\n  object-fit: cover;\n  flex-shrink: 0;\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-editorial-art.artist[data-v-15c8296e2fb5] {\n  border-radius: 50%;\n}\n.am-editorial-art.album[data-v-15c8296e2fb5] {\n  border-radius: 16px;\n}\n.am-editorial-art-fallback[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-editorial-copy[data-v-15c8296e2fb5] {\n  position: relative;\n  z-index: 1;\n  flex: 1;\n  min-width: 0;\n}\n.am-editorial-eyebrow[data-v-15c8296e2fb5] {\n  font-size: 11px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  color: var(--am-accent);\n}\n.am-editorial-title[data-v-15c8296e2fb5] {\n  margin: 5px 0 7px;\n  font-size: 28px;\n  font-weight: 780;\n  letter-spacing: -0.028em;\n  color: var(--am-fg);\n  line-height: 1.18;\n}\n.am-editorial-meta[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 5px;\n  font-size: 13px;\n  font-weight: 520;\n  color: var(--am-fg-secondary);\n}\n.am-author-link[data-v-15c8296e2fb5] {\n  border: 0;\n  padding: 0;\n  background: transparent;\n  color: var(--am-accent);\n  font: inherit;\n  font-weight: 620;\n  cursor: pointer;\n}\n.am-author-link[data-v-15c8296e2fb5]:hover {\n  text-decoration: underline;\n}\n.am-editorial-bio[data-v-15c8296e2fb5] {\n  margin: 10px 0 0;\n  max-width: 780px;\n  font-size: 12.6px;\n  line-height: 1.58;\n  color: var(--am-fg-secondary);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n  cursor: pointer;\n}\n.am-editorial-bio.expanded[data-v-15c8296e2fb5] {\n  display: block;\n  -webkit-line-clamp: unset;\n}\n.am-editorial-actions[data-v-15c8296e2fb5] {\n  margin-top: 16px;\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 10px;\n}\n.am-detail-filter-row[data-v-15c8296e2fb5] {\n  margin-top: 16px;\n}\n.am-album-tracklist[data-v-15c8296e2fb5] {\n  margin-top: 18px;\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  max-width: 100%;\n}\n.am-infinite-sentinel[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 16px 0 6px;\n  font-size: 12px;\n  color: var(--am-fg-muted);\n}\n.am-artist-grid[data-v-15c8296e2fb5] {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));\n  gap: 20px 16px;\n}\n.am-artist-circle-card[data-v-15c8296e2fb5] {\n  border: 0;\n  background: transparent;\n  padding: 10px 8px;\n  border-radius: 16px;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  cursor: pointer;\n  color: var(--am-fg);\n  font: inherit;\n  min-width: 0;\n  transition: background-color 180ms var(--am-spring), transform 200ms var(--am-spring);\n}\n.am-artist-circle-card[data-v-15c8296e2fb5]:hover {\n  background: var(--am-surface-hover);\n  transform: translateY(-2px);\n}\n.am-artist-circle-card img[data-v-15c8296e2fb5],\n.am-artist-circle-fallback[data-v-15c8296e2fb5] {\n  width: 102px;\n  height: 102px;\n  border-radius: 50%;\n  object-fit: cover;\n  box-shadow: var(--am-cover-shadow);\n  margin-bottom: 10px;\n  transition: transform 240ms var(--am-spring);\n}\n.am-artist-circle-fallback[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-artist-circle-card:hover img[data-v-15c8296e2fb5] {\n  transform: scale(1.045);\n}\n.am-artist-cname[data-v-15c8296e2fb5] {\n  width: 100%;\n  font-size: 13.5px;\n  font-weight: 620;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-artist-csub[data-v-15c8296e2fb5] {\n  margin-top: 2px;\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n}\n.am-scrobble-strip[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  flex-wrap: wrap;\n  min-width: 0;\n  max-width: 100%;\n  margin-bottom: 14px;\n  padding: 13px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n}\n.am-scrobble-left[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: flex-start;\n  gap: 11px;\n  min-width: 0;\n  flex: 1 1 240px;\n}\n.am-scrobble-dot[data-v-15c8296e2fb5] {\n  width: 9px;\n  height: 9px;\n  border-radius: 999px;\n  margin-top: 5px;\n  flex-shrink: 0;\n  background: var(--am-fg-muted);\n  opacity: 0.45;\n}\n.am-scrobble-dot.active[data-v-15c8296e2fb5] {\n  background: var(--am-accent);\n  opacity: 1;\n  box-shadow: 0 0 0 4px var(--am-accent-soft);\n}\n.am-scrobble-copy[data-v-15c8296e2fb5] {\n  min-width: 0;\n}\n.am-scrobble-title[data-v-15c8296e2fb5] {\n  font-size: 13px;\n  font-weight: 610;\n  color: var(--am-fg);\n}\n.am-scrobble-sub[data-v-15c8296e2fb5] {\n  margin-top: 2px;\n  font-size: 11.8px;\n  color: var(--am-fg-secondary);\n}\n.am-replay-hero-grid[data-v-15c8296e2fb5] {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n  margin-bottom: 14px;\n  min-width: 0;\n  max-width: 100%;\n}\n@media (max-width: 720px) {\n  .am-replay-hero-grid[data-v-15c8296e2fb5] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n.am-replay-stat-card[data-v-15c8296e2fb5] {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 15px 16px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  min-width: 0;\n}\n.am-stat-label[data-v-15c8296e2fb5] {\n  font-size: 11.5px;\n  color: var(--am-fg-secondary);\n}\n.am-stat-value[data-v-15c8296e2fb5] {\n  font-size: 22px;\n  font-weight: 720;\n  color: var(--am-fg);\n}\n.am-stat-value.truncate[data-v-15c8296e2fb5] {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-stat-progress[data-v-15c8296e2fb5] {\n  height: 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  overflow: hidden;\n}\n.am-stat-progress-bar[data-v-15c8296e2fb5] {\n  height: 100%;\n  border-radius: 999px;\n  background: var(--am-accent);\n}\n.am-stat-foot[data-v-15c8296e2fb5] {\n  font-size: 11.5px;\n  color: var(--am-fg-muted);\n}\n.am-replay-chart-card[data-v-15c8296e2fb5] {\n  padding: 14px 16px;\n  margin-bottom: 18px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface-solid);\n  min-width: 0;\n  max-width: 100%;\n  overflow-x: clip;\n}\n.am-chart-title[data-v-15c8296e2fb5] {\n  font-size: 13px;\n  font-weight: 620;\n  color: var(--am-fg);\n  margin-bottom: 12px;\n}\n.am-replay-bars[data-v-15c8296e2fb5] {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n  align-items: end;\n  min-width: 0;\n  max-width: 100%;\n}\n.am-replay-bar-col[data-v-15c8296e2fb5] {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n}\n.am-replay-bar-track[data-v-15c8296e2fb5] {\n  width: 100%;\n  max-width: 34px;\n  height: 76px;\n  border-radius: 8px;\n  background: var(--am-muted-surface);\n  display: flex;\n  align-items: flex-end;\n  overflow: hidden;\n}\n.am-replay-bar-fill[data-v-15c8296e2fb5] {\n  width: 100%;\n  border-radius: 8px;\n  background: var(--am-accent);\n  transition: height 0.25s ease;\n}\n.am-replay-bar-val[data-v-15c8296e2fb5] {\n  font-size: 11px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n}\n.am-replay-bar-lbl[data-v-15c8296e2fb5] {\n  width: 100%;\n  font-size: 11px;\n  color: var(--am-fg-muted);\n  text-align: center;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-settings-panel[data-v-15c8296e2fb5] {\n  max-width: 780px;\n  border-radius: 16px;\n  border: 1px solid var(--am-border);\n  background: var(--am-surface);\n  padding: 4px 20px;\n}\n.am-setting-row[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 16px 2px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.am-setting-row.last[data-v-15c8296e2fb5] {\n  border-bottom: 0;\n}\n.am-setting-title[data-v-15c8296e2fb5] {\n  font-size: 13.5px;\n  font-weight: 590;\n  color: var(--am-fg);\n}\n.am-setting-desc[data-v-15c8296e2fb5] {\n  margin-top: 3px;\n  font-size: 12px;\n  line-height: 1.45;\n  color: var(--am-fg-secondary);\n}\n.am-hub-disclaimer[data-v-15c8296e2fb5] {\n  max-width: 780px;\n  margin-top: 14px;\n  padding: 14px 18px;\n  border-radius: 14px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n}\n.am-hub-disclaimer-title[data-v-15c8296e2fb5] {\n  font-size: 12.5px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 5px;\n}\n.am-hub-disclaimer-intro[data-v-15c8296e2fb5] {\n  margin: 0;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-hub-disclaimer-list[data-v-15c8296e2fb5] {\n  margin: 6px 0 0;\n  padding-left: 16px;\n  font-size: 11.8px;\n  line-height: 1.55;\n  color: var(--am-fg-muted);\n}\n.am-hub-disclaimer-list li + li[data-v-15c8296e2fb5] {\n  margin-top: 2px;\n}\n.am-modal-option-row[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 12px 14px;\n  border-radius: 12px;\n  background: var(--am-muted-surface);\n  cursor: pointer;\n}\n.am-push-studio[data-v-15c8296e2fb5] {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);\n  gap: 12px;\n  align-items: stretch;\n}\n@media (max-width: 580px) {\n  .am-push-studio[data-v-15c8296e2fb5] {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-push-arrow[data-v-15c8296e2fb5] {\n    display: none;\n  }\n}\n.am-push-col[data-v-15c8296e2fb5] {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n.am-push-col-title[data-v-15c8296e2fb5] {\n  font-size: 12px;\n  font-weight: 620;\n  color: var(--am-fg-secondary);\n  margin-bottom: 8px;\n}\n.am-push-arrow[data-v-15c8296e2fb5] {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n  padding-top: 24px;\n}\n.am-pick-list[data-v-15c8296e2fb5] {\n  height: 220px;\n  overflow-y: auto;\n  border-radius: 11px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  padding: 4px;\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n.am-pick-item[data-v-15c8296e2fb5] {\n  border: 0;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  text-align: left;\n  padding: 8px 10px;\n  border-radius: 8px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n.am-pick-item[data-v-15c8296e2fb5]:hover {\n  background: var(--am-surface-hover);\n}\n.am-pick-item.selected[data-v-15c8296e2fb5] {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-pick-main[data-v-15c8296e2fb5] {\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n}\n.am-pick-name[data-v-15c8296e2fb5] {\n  font-size: 12.5px;\n  font-weight: 580;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-pick-sub[data-v-15c8296e2fb5] {\n  font-size: 11px;\n  opacity: 0.75;\n  margin-top: 1px;\n}\n.am-pick-check[data-v-15c8296e2fb5] {\n  flex-shrink: 0;\n}\n.am-pick-empty[data-v-15c8296e2fb5] {\n  padding: 32px 12px;\n  text-align: center;\n  font-size: 12px;\n  color: var(--am-fg-muted);\n}\n\n/* <stdin> */\n.am-skel-list[data-v-b78882ef1743] {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n.am-skel-row[data-v-b78882ef1743] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  min-width: 0;\n}\n.am-skel-thumb[data-v-b78882ef1743] {\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  flex-shrink: 0;\n}\n.am-skel-num[data-v-b78882ef1743] {\n  width: 26px;\n  height: 14px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-skel-body[data-v-b78882ef1743] {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n}\n.am-skel-line[data-v-b78882ef1743] {\n  border-radius: 5px;\n}\n.am-skel-line.title[data-v-b78882ef1743] {\n  height: 13px;\n}\n.am-skel-line.sub[data-v-b78882ef1743] {\n  height: 10px;\n}\n.am-skel-time[data-v-b78882ef1743] {\n  width: 34px;\n  height: 11px;\n  border-radius: 4px;\n  flex-shrink: 0;\n}\n.am-shimmer[data-v-b78882ef1743] {\n  background: var(--am-muted-surface);\n  animation: amSkelPulse-b78882ef1743 1.35s ease-in-out infinite;\n}\n@keyframes amSkelPulse-b78882ef1743 {\n  0%, 100% {\n    opacity: 0.45;\n  }\n  50% {\n    opacity: 0.88;\n  }\n}\n\n/* <stdin> */\n:host {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-x: clip;\n  font-family:\n    -apple-system,\n    BlinkMacSystemFont,\n    \"SF Pro Display\",\n    \"SF Pro Text\",\n    \"PingFang SC\",\n    \"Hiragino Sans GB\",\n    \"Microsoft YaHei UI\",\n    system-ui,\n    sans-serif;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  --am-accent: var(--td-brand-color, #1db978);\n  --am-accent-fg: #ffffff;\n  --am-accent-soft: color-mix(in srgb, var(--am-accent) 13%, transparent);\n  --am-accent-ring: color-mix(in srgb, var(--am-accent) 32%, transparent);\n  --am-bg: transparent;\n  --am-fg: var(--td-text-color-primary, #09090b);\n  --am-fg-secondary: var(--td-text-color-secondary, #52525b);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.76);\n  --am-surface-solid: var(--td-bg-color-container, #ffffff);\n  --am-surface-hover: rgba(0, 0, 0, 0.042);\n  --am-surface-active: rgba(0, 0, 0, 0.068);\n  --am-muted-surface: rgba(0, 0, 0, 0.045);\n  --am-header-glass: rgba(250, 250, 250, 0.78);\n  --am-border: rgba(0, 0, 0, 0.075);\n  --am-border-strong: rgba(0, 0, 0, 0.13);\n  --am-hairline: rgba(0, 0, 0, 0.055);\n  --am-input-bg: rgba(0, 0, 0, 0.04);\n  --am-input-focus-bg: #ffffff;\n  --am-tab-track: rgba(0, 0, 0, 0.06);\n  --am-tab-thumb: #ffffff;\n  --am-tab-active-fg: #09090b;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);\n  --am-scrollbar-thumb: rgba(0, 0, 0, 0.16);\n  --am-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);\n  --am-cover-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06);\n  --am-cover-shadow-hover: 0 16px 34px -8px rgba(0, 0, 0, 0.24), 0 4px 10px rgba(0, 0, 0, 0.08);\n  --am-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28);\n  --am-backdrop: rgba(9, 9, 11, 0.36);\n  --am-danger: #e11d48;\n  --am-danger-soft: rgba(225, 29, 72, 0.12);\n  --am-gold: #d97706;\n  --am-gold-soft: rgba(217, 119, 6, 0.13);\n  --am-spring: cubic-bezier(0.22, 1, 0.36, 1);\n  --am-ease-out: cubic-bezier(0.16, 1, 0.3, 1);\n}\n:host([theme-mode=\"dark\"]),\n[data-theme=dark] {\n  color-scheme: dark;\n  --am-fg: var(--td-text-color-primary, #f4f4f5);\n  --am-fg-secondary: var(--td-text-color-secondary, #a1a1aa);\n  --am-fg-muted: var(--td-text-color-placeholder, #71717a);\n  --am-surface: rgba(255, 255, 255, 0.042);\n  --am-surface-solid: var(--td-bg-color-container, #1c1c1f);\n  --am-surface-hover: rgba(255, 255, 255, 0.064);\n  --am-surface-active: rgba(255, 255, 255, 0.096);\n  --am-muted-surface: rgba(255, 255, 255, 0.056);\n  --am-header-glass: rgba(24, 24, 27, 0.74);\n  --am-border: rgba(255, 255, 255, 0.08);\n  --am-border-strong: rgba(255, 255, 255, 0.15);\n  --am-hairline: rgba(255, 255, 255, 0.06);\n  --am-input-bg: rgba(255, 255, 255, 0.058);\n  --am-input-focus-bg: rgba(255, 255, 255, 0.09);\n  --am-tab-track: rgba(255, 255, 255, 0.075);\n  --am-tab-thumb: rgba(255, 255, 255, 0.16);\n  --am-tab-active-fg: #ffffff;\n  --am-tab-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.09);\n  --am-scrollbar-thumb: rgba(255, 255, 255, 0.16);\n  --am-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);\n  --am-cover-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);\n  --am-cover-shadow-hover: 0 18px 38px -8px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.35);\n  --am-modal-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.72);\n  --am-backdrop: rgba(0, 0, 0, 0.58);\n  --am-danger: #fb7185;\n  --am-danger-soft: rgba(251, 113, 133, 0.15);\n  --am-gold: #fbbf24;\n  --am-gold-soft: rgba(251, 191, 36, 0.15);\n}\n:host > div {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  display: flex;\n  flex-direction: column;\n  box-sizing: border-box;\n  overflow-x: clip;\n}\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n.am-viewport {\n  position: relative;\n  flex: 1 1 auto;\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  height: 100%;\n  min-height: 0;\n  contain: inline-size;\n  overflow-y: auto;\n  overflow-x: clip;\n  overscroll-behavior: contain;\n  scroll-behavior: auto;\n  color: var(--am-fg);\n  scrollbar-width: auto;\n  scrollbar-color: auto;\n}\n.am-viewport.am-home-bleed {\n  width: auto;\n  max-width: none;\n  margin-left: -2rem;\n  margin-right: -2rem;\n}\n.am-viewport::-webkit-scrollbar {\n  width: 0.375rem;\n  height: 0.375rem;\n}\n.am-viewport::-webkit-scrollbar-button {\n  display: none;\n  width: 0;\n  height: 0;\n}\n.am-viewport::-webkit-scrollbar-track {\n  background: transparent;\n}\n.am-viewport::-webkit-scrollbar-thumb {\n  background: var(--td-scrollbar-color, var(--am-scrollbar-thumb));\n  border-radius: 999px;\n}\n.am-viewport::-webkit-scrollbar-thumb:hover {\n  background: var(--td-scrollbar-hover-color, var(--am-scrollbar-thumb-hover));\n}\n.am-page-inner {\n  width: 100%;\n  max-width: 100%;\n  min-width: 0;\n  overflow-x: clip;\n  padding: 6px 2rem 72px;\n}\n.am-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  width: 100%;\n}\n.am-input-icon {\n  position: absolute;\n  left: 12px;\n  color: var(--am-fg-muted);\n  pointer-events: none;\n  display: flex;\n  align-items: center;\n}\n.am-input {\n  width: 100%;\n  height: 36px;\n  padding: 0 12px;\n  border-radius: 9px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-input.with-icon {\n  padding-left: 36px;\n}\n.am-input::placeholder {\n  color: var(--am-fg-muted);\n}\n.am-input:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-textarea {\n  width: 100%;\n  min-height: 112px;\n  padding: 10px 12px;\n  border-radius: 10px;\n  border: 1px solid var(--am-border);\n  background: var(--am-input-bg);\n  color: var(--am-fg);\n  font-family:\n    ui-monospace,\n    SFMono-Regular,\n    Menlo,\n    Monaco,\n    Consolas,\n    monospace;\n  font-size: 12px;\n  line-height: 1.55;\n  resize: vertical;\n  outline: none;\n  transition:\n    background-color 180ms var(--am-spring),\n    border-color 180ms var(--am-spring),\n    box-shadow 180ms var(--am-spring);\n}\n.am-textarea:focus {\n  background: var(--am-input-focus-bg);\n  border-color: var(--am-accent);\n  box-shadow: 0 0 0 3px var(--am-accent-soft);\n}\n.am-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 6px;\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n  line-height: 1;\n  white-space: nowrap;\n}\n.am-badge.default {\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n}\n.am-badge.accent {\n  background: var(--am-accent-soft);\n  color: var(--am-accent);\n}\n.am-badge.gold {\n  background: var(--am-gold-soft);\n  color: var(--am-gold);\n}\n.am-badge.danger {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.am-section {\n  margin-top: 28px;\n}\n.am-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n.am-section-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 700;\n  letter-spacing: -0.02em;\n  color: var(--am-fg);\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n.am-section-sub {\n  font-size: 12.5px;\n  font-weight: 400;\n  color: var(--am-fg-secondary);\n}\n.am-cover-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));\n  gap: 20px 18px;\n}\n.am-tracks-two-col {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  column-gap: 28px;\n  row-gap: 2px;\n}\n@media (max-width: 780px) {\n  .am-page-inner {\n    padding: 8px 18px 60px;\n  }\n  .am-tracks-two-col {\n    grid-template-columns: minmax(0, 1fr);\n  }\n  .am-cover-grid {\n    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));\n    gap: 16px 14px;\n  }\n}\n.am-fade-slide-enter-active {\n  transition: opacity 180ms var(--am-spring), transform 180ms var(--am-spring);\n}\n.am-fade-slide-leave-active {\n  transition: opacity 105ms ease-out, transform 105ms ease-out;\n}\n.am-fade-slide-enter-from {\n  opacity: 0;\n  transform: translateY(6px);\n}\n.am-fade-slide-leave-to {\n  opacity: 0;\n  transform: translateY(-4px);\n}\n.am-nav-push-enter-active,\n.am-nav-pop-enter-active {\n  transition: opacity 195ms var(--am-spring), transform 210ms var(--am-spring);\n  will-change: opacity, transform;\n}\n.am-nav-push-leave-active,\n.am-nav-pop-leave-active {\n  transition: opacity 110ms ease-out, transform 115ms ease-out;\n  will-change: opacity, transform;\n}\n.am-nav-push-enter-from {\n  opacity: 0;\n  transform: translate3d(22px, 0, 0);\n}\n.am-nav-push-leave-to {\n  opacity: 0;\n  transform: translate3d(-14px, 0, 0);\n}\n.am-nav-pop-enter-from {\n  opacity: 0;\n  transform: translate3d(-22px, 0, 0);\n}\n.am-nav-pop-leave-to {\n  opacity: 0;\n  transform: translate3d(14px, 0, 0);\n}\n.am-eq {\n  display: inline-flex;\n  align-items: flex-end;\n  gap: 2px;\n  height: 12px;\n}\n.am-eq span {\n  width: 2.5px;\n  border-radius: 2px;\n  background: currentColor;\n  animation: am-eq-bounce 1s ease-in-out infinite;\n}\n.am-eq span:nth-child(1) {\n  height: 55%;\n  animation-delay: 0ms;\n}\n.am-eq span:nth-child(2) {\n  height: 100%;\n  animation-delay: 180ms;\n}\n.am-eq span:nth-child(3) {\n  height: 40%;\n  animation-delay: 340ms;\n}\n.am-eq span:nth-child(4) {\n  height: 80%;\n  animation-delay: 110ms;\n}\n@keyframes am-eq-bounce {\n  0%, 100% {\n    transform: scaleY(0.35);\n  }\n  50% {\n    transform: scaleY(1);\n  }\n}\n@keyframes am-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-spin {\n  animation: am-spin 680ms linear infinite;\n}\n\n/* <stdin> */\n.ui-btn[data-v-7242a05de009] {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  border-radius: 9px;\n  border: 1px solid transparent;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 560;\n  line-height: 1;\n  white-space: nowrap;\n  cursor: pointer;\n  user-select: none;\n  outline: none;\n  transition:\n    background-color 170ms var(--am-spring),\n    border-color 170ms var(--am-spring),\n    color 170ms var(--am-spring),\n    transform 130ms var(--am-spring),\n    box-shadow 170ms var(--am-spring),\n    opacity 150ms ease;\n}\n.ui-btn[data-v-7242a05de009]:active:not(:disabled) {\n  transform: scale(0.965);\n}\n.ui-btn[data-v-7242a05de009]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-btn[data-v-7242a05de009]:disabled {\n  opacity: 0.46;\n  cursor: not-allowed;\n}\n.ui-btn.sm[data-v-7242a05de009] {\n  height: 30px;\n  padding: 0 11px;\n  font-size: 12px;\n  border-radius: 8px;\n}\n.ui-btn.md[data-v-7242a05de009] {\n  height: 34px;\n  padding: 0 14px;\n}\n.ui-btn.lg[data-v-7242a05de009] {\n  height: 40px;\n  padding: 0 18px;\n  font-size: 13.5px;\n  border-radius: 10px;\n}\n.ui-btn.icon[data-v-7242a05de009] {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n}\n.ui-btn.pill[data-v-7242a05de009] {\n  border-radius: 999px;\n}\n.ui-btn.primary[data-v-7242a05de009] {\n  background: var(--am-accent);\n  color: var(--am-accent-fg);\n  box-shadow: 0 2px 8px color-mix(in srgb, var(--am-accent) 28%, transparent);\n}\n.ui-btn.primary[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.06);\n}\n.ui-btn.secondary[data-v-7242a05de009] {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.ui-btn.secondary[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-active);\n}\n.ui-btn.outline[data-v-7242a05de009] {\n  background: transparent;\n  border-color: var(--am-border-strong);\n  color: var(--am-fg);\n}\n.ui-btn.outline[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-btn.ghost[data-v-7242a05de009] {\n  background: transparent;\n  color: var(--am-fg-secondary);\n}\n.ui-btn.ghost[data-v-7242a05de009]:hover:not(:disabled) {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-btn.glass[data-v-7242a05de009] {\n  background: rgba(255, 255, 255, 0.16);\n  backdrop-filter: blur(16px) saturate(160%);\n  -webkit-backdrop-filter: blur(16px) saturate(160%);\n  border-color: rgba(255, 255, 255, 0.18);\n  color: #ffffff;\n}\n.ui-btn.glass[data-v-7242a05de009]:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.25);\n}\n.ui-btn.destructive[data-v-7242a05de009] {\n  background: var(--am-danger-soft);\n  color: var(--am-danger);\n}\n.ui-btn.destructive[data-v-7242a05de009]:hover:not(:disabled) {\n  filter: brightness(1.08);\n}\n\n/* <stdin> */\n.ui-switch[data-v-6713ac5446b4] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  width: 40px;\n  height: 23px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid var(--am-border);\n  background: var(--am-muted-surface);\n  cursor: pointer;\n  flex-shrink: 0;\n  outline: none;\n  transition: background-color 200ms var(--am-spring), border-color 200ms var(--am-spring);\n}\n.ui-switch[data-v-6713ac5446b4]:focus-visible {\n  box-shadow: 0 0 0 3px var(--am-accent-ring);\n}\n.ui-switch.checked[data-v-6713ac5446b4] {\n  background: var(--am-accent);\n  border-color: var(--am-accent);\n}\n.ui-switch[data-v-6713ac5446b4]:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n.ui-switch-thumb[data-v-6713ac5446b4] {\n  width: 17px;\n  height: 17px;\n  border-radius: 50%;\n  background: #ffffff;\n  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);\n  transform: translate3d(0, 0, 0);\n  transition: transform 220ms var(--am-spring);\n}\n.ui-switch.checked .ui-switch-thumb[data-v-6713ac5446b4] {\n  transform: translate3d(17px, 0, 0);\n}\n\n/* <stdin> */\n.am-art-card[data-v-accac22828ab] {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  cursor: pointer;\n  min-width: 0;\n}\n.am-art-frame[data-v-accac22828ab] {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 1 / 1;\n  border-radius: 13px;\n  overflow: hidden;\n  background: var(--am-muted-surface);\n  box-shadow: var(--am-cover-shadow);\n  transition: transform 260ms var(--am-spring), box-shadow 260ms var(--am-spring);\n}\n.am-art-frame[data-v-accac22828ab]::after {\n  content: \"\";\n  position: absolute;\n  inset: 0;\n  border-radius: 13px;\n  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);\n  pointer-events: none;\n}\n.am-art-frame.favorite[data-v-accac22828ab] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n}\n.am-art-card:hover .am-art-frame[data-v-accac22828ab] {\n  transform: translateY(-2px);\n  box-shadow: var(--am-cover-shadow-hover);\n}\n.am-art-img[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  opacity: 0;\n  transform: scale(1.01);\n  transition: opacity 260ms ease, transform 340ms var(--am-spring);\n}\n.am-art-img.loaded[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-card:hover .am-art-img.loaded[data-v-accac22828ab] {\n  transform: scale(1.045);\n}\n.am-art-fallback[data-v-accac22828ab] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-art-frame.favorite .am-art-fallback[data-v-accac22828ab] {\n  color: rgba(255, 255, 255, 0.94);\n}\n.am-art-badge[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  left: 8px;\n  padding: 3px 7px;\n  border-radius: 999px;\n  background: rgba(15, 15, 18, 0.56);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  color: rgba(255, 255, 255, 0.95);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.01em;\n}\n.am-art-top-actions[data-v-accac22828ab] {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  display: flex;\n  gap: 5px;\n  opacity: 0;\n  transform: translateY(-3px);\n  transition: opacity 190ms var(--am-spring), transform 190ms var(--am-spring);\n}\n.am-art-card:hover .am-art-top-actions[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-top-actions[data-v-accac22828ab] {\n  opacity: 1;\n  transform: translateY(0);\n}\n.am-art-mini-btn[data-v-accac22828ab] {\n  width: 28px;\n  height: 28px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(18, 18, 22, 0.62);\n  backdrop-filter: blur(14px);\n  -webkit-backdrop-filter: blur(14px);\n  color: #ffffff;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: transform 150ms var(--am-spring), background-color 150ms ease;\n}\n.am-art-mini-btn[data-v-accac22828ab]:hover {\n  transform: scale(1.08);\n  background: rgba(18, 18, 22, 0.85);\n}\n.am-art-mini-btn.danger[data-v-accac22828ab]:hover {\n  background: #e11d48;\n}\n.am-art-play[data-v-accac22828ab] {\n  position: absolute;\n  left: 10px;\n  bottom: 10px;\n  width: 36px;\n  height: 36px;\n  border-radius: 50%;\n  border: 0;\n  background: rgba(255, 255, 255, 0.24);\n  backdrop-filter: blur(16px) saturate(180%);\n  -webkit-backdrop-filter: blur(16px) saturate(180%);\n  color: #ffffff;\n  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  opacity: 0;\n  transform: scale(0.86);\n  transition:\n    opacity 200ms var(--am-spring),\n    transform 200ms var(--am-spring),\n    background-color 160ms ease;\n}\n.am-art-card:hover .am-art-play[data-v-accac22828ab],\n.am-art-card:focus-within .am-art-play[data-v-accac22828ab] {\n  opacity: 1;\n  transform: scale(1);\n}\n.am-art-play[data-v-accac22828ab]:hover {\n  background: var(--am-accent);\n  transform: scale(1.07) !important;\n}\n.am-spin[data-v-accac22828ab] {\n  animation: amSpin-accac22828ab 0.8s linear infinite;\n}\n@keyframes amSpin-accac22828ab {\n  to {\n    transform: rotate(360deg);\n  }\n}\n.am-art-meta[data-v-accac22828ab] {\n  min-width: 0;\n  padding: 0 2px;\n}\n.am-art-title[data-v-accac22828ab] {\n  font-size: 13.5px;\n  font-weight: 580;\n  line-height: 1.35;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-art-sub[data-v-accac22828ab] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* <stdin> */\n.ui-modal-backdrop[data-v-5d844ec0461e] {\n  position: fixed;\n  inset: 0;\n  z-index: 60;\n  background: var(--am-backdrop);\n  backdrop-filter: blur(10px);\n  -webkit-backdrop-filter: blur(10px);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n.ui-modal-panel[data-v-5d844ec0461e] {\n  width: 100%;\n  max-width: 520px;\n  max-height: 85vh;\n  display: flex;\n  flex-direction: column;\n  border-radius: 16px;\n  background: var(--am-surface-solid);\n  border: 1px solid var(--am-border-strong);\n  box-shadow: var(--am-modal-shadow);\n  overflow: hidden;\n}\n.ui-modal-head[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 18px 20px 12px;\n}\n.ui-modal-title[data-v-5d844ec0461e] {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 680;\n  letter-spacing: -0.015em;\n  color: var(--am-fg);\n}\n.ui-modal-desc[data-v-5d844ec0461e] {\n  margin: 4px 0 0;\n  font-size: 12.5px;\n  color: var(--am-fg-secondary);\n  line-height: 1.45;\n}\n.ui-modal-close[data-v-5d844ec0461e] {\n  width: 28px;\n  height: 28px;\n  border-radius: 8px;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 150ms ease, color 150ms ease;\n}\n.ui-modal-close[data-v-5d844ec0461e]:hover {\n  background: var(--am-surface-hover);\n  color: var(--am-fg);\n}\n.ui-modal-body[data-v-5d844ec0461e] {\n  padding: 4px 20px 18px;\n  overflow-y: auto;\n}\n.ui-modal-foot[data-v-5d844ec0461e] {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 8px;\n  padding: 12px 20px 16px;\n  border-top: 1px solid var(--am-hairline);\n}\n.ui-modal-anim-enter-active[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active[data-v-5d844ec0461e] {\n  transition: opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-active .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-active .ui-modal-panel[data-v-5d844ec0461e] {\n  transition: transform 220ms var(--am-spring), opacity 200ms var(--am-spring);\n}\n.ui-modal-anim-enter-from[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to[data-v-5d844ec0461e] {\n  opacity: 0;\n}\n.ui-modal-anim-enter-from .ui-modal-panel[data-v-5d844ec0461e],\n.ui-modal-anim-leave-to .ui-modal-panel[data-v-5d844ec0461e] {\n  transform: scale(0.955) translateY(6px);\n  opacity: 0;\n}\n\n/* <stdin> */\n.am-track-row[data-v-72fbc81b5410] {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 12px;\n  padding: 7px 10px;\n  border-radius: 10px;\n  cursor: pointer;\n  min-width: 0;\n  max-width: 100%;\n  transition: background-color 160ms var(--am-spring), transform 120ms var(--am-spring);\n}\n.am-track-row[data-v-72fbc81b5410]::after {\n  content: \"\";\n  position: absolute;\n  left: 66px;\n  right: 10px;\n  bottom: 0;\n  height: 1px;\n  background: var(--am-hairline);\n  pointer-events: none;\n}\n.am-track-row[data-v-72fbc81b5410]:hover {\n  background: var(--am-surface-hover);\n}\n.am-track-row[data-v-72fbc81b5410]:active {\n  transform: scale(0.992);\n}\n.am-track-thumb[data-v-72fbc81b5410] {\n  position: relative;\n  width: 44px;\n  height: 44px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);\n}\n.am-track-thumb img[data-v-72fbc81b5410] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.am-track-thumb-fallback[data-v-72fbc81b5410] {\n  width: 100%;\n  height: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--am-fg-muted);\n}\n.am-track-thumb-overlay[data-v-72fbc81b5410] {\n  position: absolute;\n  inset: 0;\n  background: rgba(0, 0, 0, 0.44);\n  color: #ffffff;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  opacity: 0;\n  transition: opacity 160ms ease;\n}\n.am-track-row:hover .am-track-thumb-overlay[data-v-72fbc81b5410] {\n  opacity: 1;\n}\n.am-track-num[data-v-72fbc81b5410] {\n  width: 26px;\n  flex-shrink: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font-size: 12.5px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n}\n.am-track-num .num-play[data-v-72fbc81b5410] {\n  display: none;\n  color: var(--am-accent);\n}\n.am-track-row:hover .am-track-num .num-txt[data-v-72fbc81b5410] {\n  display: none;\n}\n.am-track-row:hover .am-track-num .num-play[data-v-72fbc81b5410] {\n  display: block;\n}\n.am-track-body[data-v-72fbc81b5410] {\n  flex: 1;\n  min-width: 0;\n  contain: inline-size;\n}\n.am-track-title-line[data-v-72fbc81b5410] {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n.am-track-name[data-v-72fbc81b5410] {\n  font-size: 13.5px;\n  font-weight: 540;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-track-sub-line[data-v-72fbc81b5410] {\n  margin-top: 2px;\n  font-size: 12px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.am-dot[data-v-72fbc81b5410] {\n  margin: 0 4px;\n  opacity: 0.6;\n}\n.am-link[data-v-72fbc81b5410]:hover {\n  color: var(--am-fg);\n  text-decoration: underline;\n}\n.am-track-more[data-v-72fbc81b5410] {\n  width: 26px;\n  height: 26px;\n  border-radius: 50%;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex-shrink: 0;\n  opacity: 0;\n  transition:\n    opacity 140ms ease,\n    background-color 140ms ease,\n    color 140ms ease;\n}\n.am-track-row:hover .am-track-more[data-v-72fbc81b5410],\n.am-track-row:focus-within .am-track-more[data-v-72fbc81b5410] {\n  opacity: 1;\n}\n.am-track-more[data-v-72fbc81b5410]:hover {\n  background: var(--am-muted-surface);\n  color: var(--am-fg);\n}\n.am-track-time[data-v-72fbc81b5410] {\n  font-size: 12px;\n  color: var(--am-fg-muted);\n  font-variant-numeric: tabular-nums;\n  flex-shrink: 0;\n  padding-left: 4px;\n}\n\n/* <stdin> */\n.ui-ctx-backdrop[data-v-292fa8417e40] {\n  position: fixed;\n  inset: 0;\n  z-index: 120;\n  background: transparent;\n}\n.ui-ctx-panel[data-v-292fa8417e40] {\n  position: absolute;\n  min-width: 214px;\n  max-width: 272px;\n  padding: 6px;\n  border-radius: 13px;\n  border: 1px solid var(--am-border-strong);\n  background: var(--am-header-glass);\n  backdrop-filter: blur(26px) saturate(190%);\n  -webkit-backdrop-filter: blur(26px) saturate(190%);\n  box-shadow: var(--am-modal-shadow);\n  color: var(--am-fg);\n  transform-origin: top left;\n}\n.ui-ctx-header[data-v-292fa8417e40] {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 6px 8px 8px;\n  margin-bottom: 4px;\n  border-bottom: 1px solid var(--am-hairline);\n}\n.ui-ctx-thumb[data-v-292fa8417e40] {\n  width: 34px;\n  height: 34px;\n  border-radius: 8px;\n  overflow: hidden;\n  flex-shrink: 0;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-muted);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.ui-ctx-thumb.favorite[data-v-292fa8417e40] {\n  background:\n    linear-gradient(\n      140deg,\n      #f43f5e 0%,\n      #e11d48 52%,\n      #9f1239 100%);\n  color: #ffffff;\n}\n.ui-ctx-thumb img[data-v-292fa8417e40] {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n.ui-ctx-head-copy[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n}\n.ui-ctx-head-title[data-v-292fa8417e40] {\n  font-size: 12.5px;\n  font-weight: 650;\n  color: var(--am-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-head-sub[data-v-292fa8417e40] {\n  margin-top: 1px;\n  font-size: 11px;\n  color: var(--am-fg-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-list[data-v-292fa8417e40] {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n.ui-ctx-divider[data-v-292fa8417e40] {\n  height: 1px;\n  margin: 4px 6px;\n  background: var(--am-hairline);\n}\n.ui-ctx-item[data-v-292fa8417e40] {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  padding: 7.5px 9px;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--am-fg);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 510;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n.ui-ctx-item[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-surface-hover);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40] {\n  color: var(--am-danger);\n}\n.ui-ctx-item.danger[data-v-292fa8417e40]:hover:not(.disabled) {\n  background: var(--am-danger-soft);\n}\n.ui-ctx-item.disabled[data-v-292fa8417e40] {\n  opacity: 0.45;\n  cursor: default;\n}\n.ui-ctx-ico[data-v-292fa8417e40] {\n  flex-shrink: 0;\n  opacity: 0.88;\n}\n.ui-ctx-label[data-v-292fa8417e40] {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.ui-ctx-pop-enter-active[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active[data-v-292fa8417e40] {\n  transition: opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-active .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-active .ui-ctx-panel[data-v-292fa8417e40] {\n  transition: transform 140ms var(--am-spring), opacity 130ms var(--am-spring);\n}\n.ui-ctx-pop-enter-from[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to[data-v-292fa8417e40] {\n  opacity: 0;\n}\n.ui-ctx-pop-enter-from .ui-ctx-panel[data-v-292fa8417e40],\n.ui-ctx-pop-leave-to .ui-ctx-panel[data-v-292fa8417e40] {\n  opacity: 0;\n  transform: scale(0.95) translateY(-3px);\n}\n\n/* <stdin> */\n.ui-tabs[data-v-dc494502d330] {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  padding: 3px;\n  border-radius: 10px;\n  background: var(--am-tab-track);\n  user-select: none;\n  max-width: 100%;\n}\n.ui-tabs.sm[data-v-dc494502d330] {\n  padding: 2.5px;\n  border-radius: 8px;\n}\n.ui-tabs-thumb[data-v-dc494502d330] {\n  position: absolute;\n  top: 3px;\n  bottom: 3px;\n  left: 0;\n  border-radius: 7.5px;\n  background: var(--am-tab-thumb);\n  box-shadow: var(--am-tab-thumb-shadow);\n  pointer-events: none;\n  z-index: 0;\n}\n.ui-tabs.sm .ui-tabs-thumb[data-v-dc494502d330] {\n  top: 2.5px;\n  bottom: 2.5px;\n  border-radius: 6px;\n}\n.ui-tabs-thumb.animated[data-v-dc494502d330] {\n  transition: transform 240ms var(--am-spring), width 240ms var(--am-spring);\n}\n.ui-tabs-btn[data-v-dc494502d330] {\n  position: relative;\n  z-index: 1;\n  border: 0;\n  background: transparent;\n  color: var(--am-fg-secondary);\n  height: 28px;\n  padding: 0 13px;\n  border-radius: 7.5px;\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 550;\n  cursor: pointer;\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  white-space: nowrap;\n  transition: color 160ms ease;\n}\n.ui-tabs.sm .ui-tabs-btn[data-v-dc494502d330] {\n  height: 25px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n.ui-tabs-btn[data-v-dc494502d330]:hover {\n  color: var(--am-fg);\n}\n.ui-tabs-btn.active[data-v-dc494502d330] {\n  color: var(--am-tab-active-fg, var(--am-fg));\n  font-weight: 600;\n}\n.ui-tabs-badge[data-v-dc494502d330] {\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: var(--am-muted-surface);\n  color: var(--am-fg-secondary);\n  font-variant-numeric: tabular-nums;\n}\n";bridge.root.append(style);bridge.onDispose(()=>style.remove());return __ceruDeps.sdk.mountComponent(MusicHubDrawer_default,bridge);};};
 
 // Visible plugin surface: settings
 const ViewSettingsSurface = /* @ceru-self-contained */ function ViewSettingsSurface(__ceruDeps){
