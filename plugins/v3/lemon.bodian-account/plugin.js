@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.1.1",
+  version: "2.1.2",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐",
@@ -299,7 +299,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "F6j+aN/CQPMb7jTxwtEzzD6JanXBsFE2IKeQHFu/v/gSXc71ebFkoXN0ItgUNFWt3u9VJ1DrBYiAcLbIZERNBw=="
+    value: "ICEVuaCqlPaBCxIXSPSwObOG3aEuu0dDUlJ0YRoOkoEfkWHhh7/IGk9GX+6w+AJOtaG4HCydeU7QFO3i/H4ADQ=="
   }
 };
 // Invisible plugin logic
@@ -2658,7 +2658,8 @@ const __ceru_entry = (() => {
       artist: "",
       /**
        * 最近一次结束的原因：
-       * user（已还原）/ user-partial（要求还原但失败）/ user-keep（只停不还原）/ switch / logout / login / unload / restart。
+       * user（已还原）/ user-partial（播放列表没还原）/ user-mode-partial（播放列表已还原但播放模式没恢复）/
+       * user-keep（只停不还原）/ switch / logout / login / unload / restart。
        */
       reason: "",
       /**
@@ -2898,15 +2899,45 @@ const __ceru_entry = (() => {
       });
     }
     function restoreRadioQueue(snapshot) {
-      if (!snapshot) return Promise.resolve(false);
+      if (!snapshot) return Promise.resolve({ queueRestored: false, modeRestored: false });
       var call = radioCall();
       var items = Array.isArray(snapshot.items) ? snapshot.items : [];
-      var restored = false;
+      var queueRestored = false;
+      var mode = {};
+      if (snapshot.repeat) mode.repeat = snapshot.repeat;
+      if (typeof snapshot.shuffle === "boolean") mode.shuffle = snapshot.shuffle;
+      var wantMode = !!(mode.repeat || typeof mode.shuffle === "boolean");
+      function applyMode() {
+        if (!ctx.player || typeof ctx.player.setMode !== "function") return Promise.resolve(false);
+        return Promise.resolve(ctx.player.setMode(mode, call)).then(
+          function() {
+            return true;
+          },
+          function(error) {
+            ctx.log.warn("还原播放模式失败", { message: error && error.message || "" });
+            return false;
+          }
+        );
+      }
+      function verifyMode() {
+        if (!ctx.player || typeof ctx.player.getState !== "function") return Promise.resolve(null);
+        return Promise.resolve(ctx.player.getState(call)).then(
+          function(state) {
+            if (!state) return null;
+            if (mode.repeat && state.repeat !== mode.repeat) return false;
+            if (typeof mode.shuffle === "boolean" && !!state.shuffle !== mode.shuffle) return false;
+            return true;
+          },
+          function() {
+            return null;
+          }
+        );
+      }
       var chain = Promise.resolve();
       if (items.length) {
         chain = Promise.resolve(ctx.queue.replace(items, call)).then(
           function() {
-            restored = true;
+            queueRestored = true;
           },
           function(error) {
             ctx.log.warn("还原播放队列失败", { message: error && error.message || "" });
@@ -2916,15 +2947,9 @@ const __ceru_entry = (() => {
         ctx.log.info("开启电台前播放列表为空，退出后不再清空电台留下的歌曲");
       }
       return chain.then(function() {
-        var mode = {};
-        if (snapshot.repeat) mode.repeat = snapshot.repeat;
-        if (typeof snapshot.shuffle === "boolean") mode.shuffle = snapshot.shuffle;
-        if (!ctx.player || typeof ctx.player.setMode !== "function") return null;
-        return Promise.resolve(ctx.player.setMode(mode, call)).catch(function(error) {
-          ctx.log.warn("还原播放模式失败", { message: error && error.message || "" });
-        });
-      }).then(function() {
-        if (!snapshot.playingRef || !ctx.player || typeof ctx.player.play !== "function") return null;
+        return wantMode ? applyMode() : false;
+      }).then(function(applied) {
+        if (!snapshot.playingRef || !ctx.player || typeof ctx.player.play !== "function") return applied;
         return Promise.resolve(ctx.player.play(snapshot.playingRef, call)).then(function() {
           if (snapshot.positionMs > 1e3 && typeof ctx.player.seek === "function") {
             return ctx.player.seek(snapshot.positionMs, call);
@@ -2937,9 +2962,29 @@ const __ceru_entry = (() => {
           return null;
         }).catch(function(error) {
           ctx.log.warn("还原原来播放的歌曲失败", { message: error && error.message || "" });
+        }).then(function() {
+          return applied;
         });
-      }).then(function() {
-        return restored;
+      }).then(function(applied) {
+        if (!wantMode) return { queueRestored, modeRestored: false };
+        return verifyMode().then(function(ok) {
+          if (ok === true) return { queueRestored, modeRestored: true };
+          if (ok === false) {
+            return applyMode().then(function(reapplied) {
+              return verifyMode().then(function(again) {
+                var accepted = again === null ? reapplied : again;
+                if (!accepted) {
+                  ctx.log.warn("还原播放模式后回读仍不一致，宿主可能不支持该模式", {
+                    repeat: str(mode.repeat),
+                    shuffle: !!mode.shuffle
+                  });
+                }
+                return { queueRestored, modeRestored: accepted };
+              });
+            });
+          }
+          return { queueRestored, modeRestored: applied !== false };
+        });
       });
     }
     function stopRadio(reason, restore) {
@@ -2950,12 +2995,16 @@ const __ceru_entry = (() => {
       radio.restore = null;
       if (!wasActive || !restore || !snapshot) {
         return publishRadio().then(function() {
-          return false;
+          return { restored: false, queueRestored: false, modeRestored: false };
         });
       }
-      return restoreRadioQueue(snapshot).then(function(restored) {
+      return restoreRadioQueue(snapshot).then(function(result) {
         return publishRadio().then(function() {
-          return restored;
+          return {
+            restored: !!result.queueRestored,
+            queueRestored: !!result.queueRestored,
+            modeRestored: !!result.modeRestored
+          };
         });
       });
     }
@@ -4071,17 +4120,41 @@ const __ceru_entry = (() => {
           Object.assign(radioSnapshot(), { ok: true, restored: false, reason: radio.reason || "idle" })
         );
       }
-      return stopRadio(restore ? "user" : "user-keep", restore).then(function(restored) {
-        if (restore && !restored) {
-          radio.reason = "user-partial";
-          showToast("已退出私人推荐，但没能还原原播放列表（缺少播放状态读取权限）", "warning");
+      return stopRadio(restore ? "user" : "user-keep", restore).then(function(result) {
+        if (restore && (!result.queueRestored || !result.modeRestored)) {
+          var missing = [];
+          if (!result.queueRestored) missing.push("播放列表");
+          if (!result.modeRestored) missing.push("播放模式");
+          radio.reason = result.queueRestored ? "user-mode-partial" : "user-partial";
+          showToast("已退出私人推荐，但没能还原原来的" + missing.join("和"), "warning");
           return publishRadio().then(function() {
-            return Object.assign(radioSnapshot(), { ok: true, restored: false, reason: radio.reason });
+            return Object.assign(radioSnapshot(), {
+              ok: true,
+              restored: false,
+              queueRestored: !!result.queueRestored,
+              modeRestored: !!result.modeRestored,
+              reason: radio.reason
+            });
           });
         }
-        if (restored) showToast("已退出私人推荐，播放列表已还原", "success");
-        else showToast("已退出私人推荐，当前播放列表保持不变", "success");
-        return Object.assign(radioSnapshot(), { ok: true, restored: !!restored, reason: radio.reason });
+        if (restore) {
+          showToast("已退出私人推荐，播放列表已还原", "success");
+          return Object.assign(radioSnapshot(), {
+            ok: true,
+            restored: true,
+            queueRestored: true,
+            modeRestored: true,
+            reason: radio.reason
+          });
+        }
+        showToast("已退出私人推荐，当前播放列表保持不变", "success");
+        return Object.assign(radioSnapshot(), {
+          ok: true,
+          restored: false,
+          queueRestored: !!result.queueRestored,
+          modeRestored: !!result.modeRestored,
+          reason: radio.reason
+        });
       });
     });
     register("login.sendCode", function(input, operation) {
@@ -4941,6 +5014,7 @@ const __ceru_entry = (() => {
       if (reason === "unload") return "插件已卸载，私人推荐已停止";
       if (reason === "user") return "已退出私人推荐，播放列表已还原";
       if (reason === "user-partial") return "已退出私人推荐，但没能还原原来的播放列表";
+      if (reason === "user-mode-partial") return "已退出私人推荐，但没能恢复原来的播放模式";
       if (reason === "user-keep") return "已退出私人推荐，当前播放列表保持不变";
       return "";
     }
