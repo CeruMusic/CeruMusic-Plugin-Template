@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.1.2",
+  version: "2.3.3",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐",
@@ -18,6 +18,9 @@ exports.manifest = {
   entry: {
     logic: {
       module: "logic.main"
+    },
+    share: {
+      module: "share.main"
     },
     views: [
       {
@@ -66,7 +69,8 @@ exports.manifest = {
           "music.playlists@1",
           "music.playlist@1",
           "music.playlist.list@1",
-          "music.chart.tracks@1"
+          "music.chart.tracks@1",
+          "music.share@1"
         ],
         qualities: [
           "128k",
@@ -162,6 +166,14 @@ exports.manifest = {
         title: "播放发现歌曲"
       },
       {
+        id: "track.download",
+        title: "下载歌曲"
+      },
+      {
+        id: "track.share",
+        title: "分享歌曲"
+      },
+      {
         id: "recommend.start",
         title: "开启私人推荐电台"
       },
@@ -223,6 +235,18 @@ exports.manifest = {
         key: "library-delete",
         name: "library.delete",
         reason: "移除本地已不在波点「我喜欢」中的波点歌曲"
+      },
+      {
+        key: "downloads-create",
+        name: "downloads.create",
+        optional: true,
+        reason: "把用户选择的波点歌曲加入澜音下载队列"
+      },
+      {
+        key: "sharing-publish",
+        name: "sharing.publish",
+        optional: true,
+        reason: "为用户选择的波点歌曲生成分享链接"
       }
     ]
   },
@@ -299,7 +323,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "ICEVuaCqlPaBCxIXSPSwObOG3aEuu0dDUlJ0YRoOkoEfkWHhh7/IGk9GX+6w+AJOtaG4HCydeU7QFO3i/H4ADQ=="
+    value: "mg8effieN4+TOuJgOMi/GYP7MOxtG/X8SmCUO4JOnSew5i55YHIQUBfp5bGv11vUbgO+NpSYdPAPKxkpDBmfAQ=="
   }
 };
 // Invisible plugin logic
@@ -2898,56 +2922,105 @@ const __ceru_entry = (() => {
         );
       });
     }
+    var RADIO_QUEUE_CHUNK = 1e3;
+    function snapshotPlaybackMode(snapshot) {
+      if (!snapshot) return null;
+      var mode = {};
+      if (snapshot.repeat) mode.repeat = snapshot.repeat;
+      if (typeof snapshot.shuffle === "boolean") mode.shuffle = snapshot.shuffle;
+      if (!mode.repeat && typeof mode.shuffle !== "boolean") return null;
+      return mode;
+    }
+    function setPlaybackMode(mode, call) {
+      if (!mode || !ctx.player || typeof ctx.player.setMode !== "function") return Promise.resolve(false);
+      return Promise.resolve(ctx.player.setMode(mode, call)).then(
+        function() {
+          return true;
+        },
+        function(error) {
+          ctx.log.warn("还原播放模式失败", { message: error && error.message || "" });
+          return false;
+        }
+      );
+    }
+    function readPlaybackMode(mode, call) {
+      if (!mode || !ctx.player || typeof ctx.player.getState !== "function") return Promise.resolve(null);
+      var readCall = { permissionKey: "playback-read", operation: call.operation };
+      return Promise.resolve(ctx.player.getState(readCall)).then(
+        function(state) {
+          if (!state) return null;
+          if (mode.repeat && state.repeat !== mode.repeat) return false;
+          if (typeof mode.shuffle === "boolean" && !!state.shuffle !== mode.shuffle) return false;
+          return true;
+        },
+        function() {
+          return null;
+        }
+      );
+    }
+    function applyPlaybackMode(mode, call) {
+      if (!mode) return Promise.resolve(false);
+      return setPlaybackMode(mode, call).then(function(applied) {
+        return readPlaybackMode(mode, call).then(function(ok) {
+          if (ok === true) return true;
+          if (ok !== false) return applied !== false;
+          return setPlaybackMode(mode, call).then(function(reapplied) {
+            return readPlaybackMode(mode, call).then(function(again) {
+              var accepted = again === null ? reapplied : again;
+              if (!accepted) {
+                ctx.log.warn("还原播放模式后回读仍不一致，宿主可能不支持该模式", {
+                  repeat: str(mode.repeat),
+                  shuffle: !!mode.shuffle
+                });
+              }
+              return accepted;
+            });
+          });
+        });
+      });
+    }
+    function restoreRadioModeOnly(snapshot) {
+      var mode = snapshotPlaybackMode(snapshot);
+      if (!mode) return Promise.resolve(false);
+      return applyPlaybackMode(mode, radioCall());
+    }
+    function restoreQueueItems(items, call) {
+      var chain = Promise.resolve();
+      for (var offset = 0; offset < items.length; offset += RADIO_QUEUE_CHUNK) {
+        ;
+        (function(index, first) {
+          var chunk = items.slice(index, index + RADIO_QUEUE_CHUNK);
+          chain = chain.then(function() {
+            return first ? ctx.queue.replace(chunk, call) : ctx.queue.append(chunk, call);
+          });
+        })(offset, offset === 0);
+      }
+      return chain;
+    }
     function restoreRadioQueue(snapshot) {
       if (!snapshot) return Promise.resolve({ queueRestored: false, modeRestored: false });
       var call = radioCall();
       var items = Array.isArray(snapshot.items) ? snapshot.items : [];
       var queueRestored = false;
-      var mode = {};
-      if (snapshot.repeat) mode.repeat = snapshot.repeat;
-      if (typeof snapshot.shuffle === "boolean") mode.shuffle = snapshot.shuffle;
-      var wantMode = !!(mode.repeat || typeof mode.shuffle === "boolean");
-      function applyMode() {
-        if (!ctx.player || typeof ctx.player.setMode !== "function") return Promise.resolve(false);
-        return Promise.resolve(ctx.player.setMode(mode, call)).then(
-          function() {
-            return true;
-          },
-          function(error) {
-            ctx.log.warn("还原播放模式失败", { message: error && error.message || "" });
-            return false;
-          }
-        );
-      }
-      function verifyMode() {
-        if (!ctx.player || typeof ctx.player.getState !== "function") return Promise.resolve(null);
-        return Promise.resolve(ctx.player.getState(call)).then(
-          function(state) {
-            if (!state) return null;
-            if (mode.repeat && state.repeat !== mode.repeat) return false;
-            if (typeof mode.shuffle === "boolean" && !!state.shuffle !== mode.shuffle) return false;
-            return true;
-          },
-          function() {
-            return null;
-          }
-        );
-      }
+      var mode = snapshotPlaybackMode(snapshot);
       var chain = Promise.resolve();
       if (items.length) {
-        chain = Promise.resolve(ctx.queue.replace(items, call)).then(
+        chain = restoreQueueItems(items, call).then(
           function() {
             queueRestored = true;
           },
           function(error) {
-            ctx.log.warn("还原播放队列失败", { message: error && error.message || "" });
+            ctx.log.warn("还原播放队列失败", {
+              message: error && error.message || "",
+              tracks: items.length
+            });
           }
         );
       } else {
         ctx.log.info("开启电台前播放列表为空，退出后不再清空电台留下的歌曲");
       }
       return chain.then(function() {
-        return wantMode ? applyMode() : false;
+        return mode ? setPlaybackMode(mode, call) : false;
       }).then(function(applied) {
         if (!snapshot.playingRef || !ctx.player || typeof ctx.player.play !== "function") return applied;
         return Promise.resolve(ctx.player.play(snapshot.playingRef, call)).then(function() {
@@ -2966,24 +3039,13 @@ const __ceru_entry = (() => {
           return applied;
         });
       }).then(function(applied) {
-        if (!wantMode) return { queueRestored, modeRestored: false };
-        return verifyMode().then(function(ok) {
+        if (!mode) return { queueRestored, modeRestored: false };
+        return readPlaybackMode(mode, call).then(function(ok) {
           if (ok === true) return { queueRestored, modeRestored: true };
-          if (ok === false) {
-            return applyMode().then(function(reapplied) {
-              return verifyMode().then(function(again) {
-                var accepted = again === null ? reapplied : again;
-                if (!accepted) {
-                  ctx.log.warn("还原播放模式后回读仍不一致，宿主可能不支持该模式", {
-                    repeat: str(mode.repeat),
-                    shuffle: !!mode.shuffle
-                  });
-                }
-                return { queueRestored, modeRestored: accepted };
-              });
-            });
-          }
-          return { queueRestored, modeRestored: applied !== false };
+          if (ok === null) return { queueRestored, modeRestored: applied !== false };
+          return applyPlaybackMode(mode, call).then(function(restored) {
+            return { queueRestored, modeRestored: restored };
+          });
         });
       });
     }
@@ -2993,10 +3055,29 @@ const __ceru_entry = (() => {
       resetRadio();
       if (wasActive) radio.reason = str(reason) || "stop";
       radio.restore = null;
-      if (!wasActive || !restore || !snapshot) {
+      if (!wasActive || !snapshot) {
         return publishRadio().then(function() {
           return { restored: false, queueRestored: false, modeRestored: false };
         });
+      }
+      if (!restore) {
+        if (str(reason) === "restart") {
+          return publishRadio().then(function() {
+            return { restored: false, queueRestored: false, modeRestored: false };
+          });
+        }
+        return restoreRadioModeOnly(snapshot).then(
+          function(modeRestored) {
+            return publishRadio().then(function() {
+              return { restored: false, queueRestored: false, modeRestored: !!modeRestored };
+            });
+          },
+          function() {
+            return publishRadio().then(function() {
+              return { restored: false, queueRestored: false, modeRestored: false };
+            });
+          }
+        );
       }
       return restoreRadioQueue(snapshot).then(function(result) {
         return publishRadio().then(function() {
@@ -3718,6 +3799,44 @@ const __ceru_entry = (() => {
         charts: {
           list: providerChartsList,
           getTracks: providerChartsGetTracks
+        },
+        sharing: {
+          /**
+           * 宿主「分享歌曲」会先调 provider 的 sharing.describe 生成分享描述符；
+           * 缺了它移动端会直接报「分享服务暂不可用」。返回 track / title / artists 是描述符必需字段，
+           * 其余字段只含公开信息，方便宿主拼 /share/create 的 song 信息。
+           */
+          describe: function(resource, policy, operation) {
+            return Promise.resolve(account.load()).then(function() {
+              var initial = resource && resource.data ? resource.data : {};
+              var musicId = str(initial.id || resource && resource.id);
+              var hasBasics = initial.name && initial.artist && Array.isArray(initial.audios) && initial.audios.length > 0;
+              var dataPromise = hasBasics ? Promise.resolve(initial) : ensureSongData(account, initial, musicId, operation);
+              return dataPromise.then(function(data) {
+                var title = str(data && data.name || initial.name) || "未知歌曲";
+                var artists = songArtists(data || initial);
+                if (!artists.length) artists = ["未知歌手"];
+                var ref = resource || {};
+                var track = {
+                  kind: "track",
+                  id: str(ref.id || musicId),
+                  providerId: PROVIDER_ID
+                };
+                if (ref.pluginId) track.pluginId = ref.pluginId;
+                if (ref.scope === "provider") track.scope = "provider";
+                return {
+                  version: 1,
+                  track,
+                  title,
+                  artists,
+                  resolver: {
+                    id: ctx.plugin.id + ":" + PROVIDER_ID,
+                    resourceId: musicId
+                  }
+                };
+              });
+            });
+          }
         }
       })
     );
@@ -4091,7 +4210,6 @@ const __ceru_entry = (() => {
       if (!ctx.queue || !ctx.player) {
         return Promise.reject(makeError("UNSUPPORTED", "当前环境不支持播放队列控制"));
       }
-      stopRadio("switch", false);
       var refs = input && Array.isArray(input.refs) && input.refs.length ? input.refs : [ref];
       var items = [];
       for (var i = 0; i < refs.length; i++) {
@@ -4101,10 +4219,118 @@ const __ceru_entry = (() => {
       }
       if (!items.length) return Promise.reject(makeError("NOT_FOUND", "歌曲引用无效"));
       var call = { permissionKey: "playback", operation };
-      return Promise.resolve(ctx.queue.replace(items, call)).then(function() {
+      return stopRadio("switch", false).then(function() {
+        return ctx.queue.replace(items, call);
+      }).then(function() {
         return ctx.player.play(ref, call);
       }).then(function() {
         return { ok: true, count: items.length };
+      });
+    });
+    function ensureHostPermission(key, operation) {
+      if (!ctx.permissions || typeof ctx.permissions.query !== "function") return Promise.resolve(false);
+      return Promise.resolve(ctx.permissions.query({ key })).then(
+        function(grant) {
+          if (grant && grant.status === "granted") return true;
+          if (!grant || grant.status !== "prompt" || typeof ctx.permissions.request !== "function") {
+            return false;
+          }
+          return Promise.resolve(
+            ctx.permissions.request({ key, intent: operation && operation.userIntent })
+          ).then(
+            function(result) {
+              return !!(result && result.status === "granted");
+            },
+            function() {
+              return false;
+            }
+          );
+        },
+        function() {
+          return false;
+        }
+      );
+    }
+    function inputTrackRef(input) {
+      if (!input) return null;
+      var ref = input.ref || input.track && input.track.ref || null;
+      if (!ref || ref.kind !== "track" || !ref.id) return null;
+      return ref;
+    }
+    function trackInfoFromRef(ref) {
+      var data = ref && ref.data || {};
+      var title = str(data.name || data.title) || "未知歌曲";
+      var artists = str(data.artist || data.singer).split(/[&、,，/]/).map(function(name) {
+        return name.trim();
+      }).filter(Boolean);
+      return { title, artists };
+    }
+    register("track.download", function(input, operation) {
+      var ref = inputTrackRef(input);
+      if (!ref) return Promise.reject(makeError("NOT_FOUND", "歌曲引用无效"));
+      if (!ctx.downloads || typeof ctx.downloads.create !== "function") {
+        return Promise.reject(makeError("UNSUPPORTED", "当前澜音版本不支持下载"));
+      }
+      return ensureHostPermission("downloads-create", operation).then(function(granted) {
+        if (!granted) {
+          showToast("没有下载权限，请在 设置 → 插件 → 权限 中开启「管理下载任务」", "warning");
+          throw makeError("AUTH_REQUIRED", "缺少下载权限");
+        }
+        var request = { tracks: [ref] };
+        var quality = str(input && input.quality);
+        if (quality) request.quality = quality;
+        return ctx.downloads.create(request, { permissionKey: "downloads-create", operation });
+      }).then(function(tasks) {
+        var list = Array.isArray(tasks) ? tasks : [];
+        showToast("已加入下载队列：《" + trackInfoFromRef(ref).title + "》", "success");
+        return {
+          ok: true,
+          count: list.length,
+          taskIds: list.map(function(task) {
+            return str(task && task.id);
+          })
+        };
+      });
+    });
+    register("track.share", function(input, operation) {
+      var ref = inputTrackRef(input);
+      if (!ref) return Promise.reject(makeError("NOT_FOUND", "歌曲引用无效"));
+      if (!ctx.sharing || typeof ctx.sharing.create !== "function") {
+        return Promise.reject(makeError("UNSUPPORTED", "当前澜音版本不支持分享"));
+      }
+      return ensureHostPermission("sharing-publish", operation).then(function(granted) {
+        if (!granted) {
+          showToast("没有分享权限，请在 设置 → 插件 → 权限 中开启「发布和撤销分享」", "warning");
+          throw makeError("AUTH_REQUIRED", "缺少分享权限");
+        }
+        var info = trackInfoFromRef(ref);
+        var cleanRef = {
+          kind: "track",
+          id: str(ref.id),
+          providerId: PROVIDER_ID
+        };
+        if (ref.pluginId) cleanRef.pluginId = ref.pluginId;
+        if (ref.scope === "provider") cleanRef.scope = "provider";
+        var descriptor = {
+          version: 1,
+          track: cleanRef,
+          title: info.title,
+          artists: info.artists.length ? info.artists : ["未知歌手"],
+          resolver: {
+            id: ctx.plugin.id + ":" + PROVIDER_ID,
+            resourceId: str(ref.id)
+          }
+        };
+        return ctx.sharing.create(descriptor, { permissionKey: "sharing-publish", operation });
+      }).then(function(result) {
+        var url = str(result && result.url);
+        if (url) showToast("分享链接已生成：" + url, "success");
+        return {
+          ok: true,
+          id: str(result && result.id),
+          url,
+          expiresAt: num(result && result.expiresAt)
+        };
       });
     });
     register("recommend.start", function(_input, operation) {
@@ -5187,6 +5413,292 @@ const surfaces = {
 "recommend": ViewRecommendSurface
 };
 
+// Additional plugin module: share.main
+const ShareMainModule = /* @ceru-self-contained */ async function ShareMainModule(ctx) {
+const __ceru_entry = (() => {
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+  // src/share.js
+  var share_exports = {};
+  __export(share_exports, {
+    default: () => createBodianShareResolver
+  });
+  var API = "https://bd-api.kuwo.cn";
+  var DEFAULT_QUALITY = "320k";
+  var QUALITY_TARGET = {
+    "128k": { f: "mp3", b: "128" },
+    "192k": { f: "ogg", b: "192" },
+    "320k": { f: "mp3", b: "320" },
+    flac: { f: "flac", b: "2000" },
+    flac24bit: { f: "flac", b: "2000" },
+    hires: { f: "flac", b: "2000" }
+  };
+  var QUALITY_ORDER = ["128k", "192k", "320k", "flac", "flac24bit", "hires"];
+  var PLAYABLE_FORMATS = ["mp3", "ogg", "flac"];
+  var FALLBACKS = [
+    { f: "mp3", b: "320" },
+    { f: "mp3", b: "128" },
+    { f: "ogg", b: "100" }
+  ];
+  function str(v) {
+    return v === void 0 || v === null ? "" : String(v);
+  }
+  function num(v, fallback) {
+    var n = Number(v);
+    return isFinite(n) ? n : fallback === void 0 ? 0 : fallback;
+  }
+  function buildQuery(params) {
+    var parts = [];
+    for (var k in params) {
+      if (!Object.prototype.hasOwnProperty.call(params, k)) continue;
+      var v = params[k];
+      if (v === void 0 || v === null) continue;
+      parts.push(encodeURIComponent(k) + "=" + encodeURIComponent(String(v)));
+    }
+    return parts.join("&");
+  }
+  function deviceHeaders(devid) {
+    return {
+      "user-agent": "Dart/3.3 (dart:io)",
+      "content-type": "application/json",
+      plat: "win",
+      ver: "1.1.7",
+      channel: "W1",
+      devid,
+      qimei36: devid
+    };
+  }
+  function randomHex(context, len) {
+    var bytes = null;
+    try {
+      if (context && context.utils && context.utils.crypto && typeof context.utils.crypto.randomBytes === "function") {
+        bytes = context.utils.crypto.randomBytes(Math.ceil(len / 2));
+      }
+    } catch (error) {
+      bytes = null;
+    }
+    if (bytes && bytes.length) {
+      var out = "";
+      for (var i = 0; i < bytes.length; i++) out += ("0" + (bytes[i] || 0).toString(16)).slice(-2);
+      return out.slice(0, len);
+    }
+    var text = "";
+    for (var j = 0; j < len; j++) text += Math.floor(Math.random() * 16).toString(16);
+    return text;
+  }
+  function parseBody(res) {
+    var body = res && res.body !== void 0 ? res.body : res;
+    if (typeof body === "string") {
+      try {
+        body = JSON.parse(body);
+      } catch (error) {
+      }
+    }
+    return body;
+  }
+  function normalizeAudios(raw) {
+    var out = [];
+    if (!Array.isArray(raw)) return out;
+    for (var i = 0; i < raw.length; i++) {
+      var a = raw[i];
+      if (!a || typeof a !== "object") continue;
+      var f = str(a.f || a.format).toLowerCase();
+      var b = str(a.b !== void 0 ? a.b : a.bitrate);
+      if (f) out.push({ f, b });
+    }
+    return out;
+  }
+  function extractTrack(musicInfo) {
+    var list = [];
+    function push(v) {
+      if (v && typeof v === "object" && !Array.isArray(v) && list.indexOf(v) < 0) list.push(v);
+    }
+    push(musicInfo);
+    if (musicInfo && typeof musicInfo === "object") {
+      push(musicInfo.data);
+      push(musicInfo.song);
+      push(musicInfo.info);
+      push(musicInfo.track);
+      push(musicInfo.track && musicInfo.track.ref);
+      push(musicInfo.track && musicInfo.track.data);
+      push(musicInfo.track && musicInfo.track.ref && musicInfo.track.ref.data);
+      push(musicInfo.ref);
+      push(musicInfo.ref && musicInfo.ref.data);
+      push(musicInfo.pluginResource);
+      push(musicInfo.pluginResource && musicInfo.pluginResource.data);
+      push(musicInfo.pluginResource && musicInfo.pluginResource.data && musicInfo.pluginResource.data.song);
+      push(musicInfo.resource);
+      push(musicInfo.sourceInfo);
+    }
+    function pick(keys) {
+      for (var i = 0; i < list.length; i++) {
+        for (var j = 0; j < keys.length; j++) {
+          var v = list[i][keys[j]];
+          if (v !== void 0 && v !== null && v !== "") return v;
+        }
+      }
+      return void 0;
+    }
+    var id = pick(["id", "songmid", "musicId", "musicid", "music_id", "trackId", "rid", "musicRid"]);
+    id = str(id).replace(/^MUSIC_/i, "");
+    var fsig = pick(["fsig", "freeSign", "free_sign", "freeSignStr", "freesign"]);
+    var rawAudios = pick(["audios", "audioList"]);
+    return {
+      id,
+      fsig: str(fsig),
+      audios: normalizeAudios(rawAudios)
+    };
+  }
+  function pickQuality(audios, requested) {
+    var target = QUALITY_TARGET[requested] || QUALITY_TARGET[DEFAULT_QUALITY];
+    var playable = [];
+    for (var n = 0; n < audios.length; n++) {
+      if (PLAYABLE_FORMATS.indexOf(audios[n].f) >= 0) playable.push(audios[n]);
+    }
+    if (!playable.length) return target;
+    for (var i = 0; i < playable.length; i++) {
+      if (playable[i].f === target.f && playable[i].b === target.b) return { f: playable[i].f, b: playable[i].b };
+    }
+    var sameFormat = playable.filter(function(a) {
+      return a.f === target.f;
+    });
+    if (sameFormat.length) {
+      sameFormat.sort(function(a, b) {
+        return num(b.b) - num(a.b);
+      });
+      var want = num(target.b);
+      var best = null;
+      for (var j = 0; j < sameFormat.length; j++) {
+        if (num(sameFormat[j].b) <= want) {
+          best = sameFormat[j];
+          break;
+        }
+      }
+      if (!best) best = sameFormat[sameFormat.length - 1];
+      return { f: best.f, b: best.b };
+    }
+    var order = QUALITY_ORDER.indexOf(requested);
+    if (order < 0) order = QUALITY_ORDER.indexOf(DEFAULT_QUALITY);
+    for (var k = order; k >= 0; k--) {
+      var t = QUALITY_TARGET[QUALITY_ORDER[k]];
+      for (var m = 0; m < playable.length; m++) {
+        if (playable[m].f === t.f && playable[m].b === t.b) return { f: t.f, b: t.b };
+      }
+    }
+    var sorted = playable.slice().sort(function(a, b) {
+      return num(b.b) - num(a.b);
+    });
+    return { f: sorted[0].f, b: sorted[0].b };
+  }
+  function createBodianShareResolver(context) {
+    var request = context && context.request;
+    if (typeof request !== "function") throw new Error("分享解析模块缺少请求能力");
+    var devid = randomHex(context, 32);
+    function getJson(path, query, extraHeaders) {
+      var qs = buildQuery(query);
+      var url = API + path + (qs ? "?" + qs : "");
+      var headers = deviceHeaders(devid);
+      if (extraHeaders) {
+        for (var key in extraHeaders) {
+          if (Object.prototype.hasOwnProperty.call(extraHeaders, key)) headers[key] = extraHeaders[key];
+        }
+      }
+      return Promise.resolve(request(url, { method: "GET", headers, timeout: 15e3 })).then(function(res) {
+        var body = parseBody(res);
+        if (body && body.code !== void 0 && Number(body.code) !== 200) {
+          var error = new Error(str(body.msg) || "波点接口错误 " + body.code);
+          error.code = Number(body.code);
+          throw error;
+        }
+        return body && body.data !== void 0 ? body.data : body;
+      });
+    }
+    function fetchMusicInfo(musicId) {
+      return getJson("/api/service/music/info", { musicId, uid: "-1", token: "" });
+    }
+    function requestAudio(musicId, choice, freeSign) {
+      return getJson(
+        "/api/play/music/v2/audioUrl",
+        {
+          uid: "-1",
+          token: "",
+          devId: devid,
+          musicId,
+          format: choice.f,
+          br: choice.b + "k" + choice.f,
+          freeSign: freeSign || ""
+        },
+        { uid: "-1", token: "" }
+      );
+    }
+    return {
+      musicUrl: function(source, musicInfo, quality) {
+        if (str(source) !== "bd") return Promise.reject(new Error("此分享音源不支持所选平台"));
+        var info = extractTrack(musicInfo);
+        if (!info.id) return Promise.reject(new Error("分享信息缺少歌曲 ID"));
+        var requested = str(quality) || DEFAULT_QUALITY;
+        var ready = info.fsig && info.audios.length ? Promise.resolve(info) : fetchMusicInfo(info.id).then(
+          function(detail) {
+            var merged = {
+              id: info.id,
+              fsig: info.fsig || str(detail && detail.fsig),
+              audios: info.audios.length ? info.audios : normalizeAudios(detail && detail.audios)
+            };
+            return merged;
+          },
+          function() {
+            return info;
+          }
+        );
+        return ready.then(function(track) {
+          var choice = pickQuality(track.audios, requested);
+          function resolve(choiceToUse, index) {
+            return requestAudio(track.id, choiceToUse, track.fsig).then(function(audio) {
+              var url = str(audio && (audio.audioHttpsUrl || audio.audioUrl || audio.url));
+              var format = str(audio && audio.format).toLowerCase();
+              var playable = !format || PLAYABLE_FORMATS.indexOf(format) >= 0;
+              if (url && (playable || index >= FALLBACKS.length)) return url.replace(/^http:\/\//, "https://");
+              if (!url) {
+                throw new Error("波点音乐没有返回可播放地址（网页分享只支持免登录可播的歌曲）");
+              }
+              if (index >= FALLBACKS.length) {
+                throw new Error("波点音乐没有返回可解码的音频地址");
+              }
+              return resolve(FALLBACKS[index], index + 1);
+            });
+          }
+          return resolve(choice, 0);
+        });
+      }
+    };
+  }
+  return __toCommonJS(share_exports);
+})();
+
+if (typeof __ceru_entry.default !== "function") throw new Error("Entry must default-export a function");
+return __ceru_entry.default(ctx);
+};
+
+const modules = {
+"share.main": ShareMainModule
+};
+
 // Embedded static resources
 const resources = {"bodian.icon":{"type":"base64","value":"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","mime":"image/webp"}};
 
@@ -5195,5 +5707,7 @@ const resources = {"bodian.icon":{"type":"base64","value":"UklGRuYXAABXRUJQVlA4I
 exports.activate = LogicMain;
 
 exports.surfaces = surfaces;
+
+exports.modules = modules;
 
 exports.resources = resources;
