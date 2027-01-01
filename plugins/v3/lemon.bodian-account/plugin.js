@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.4.10",
+  version: "2.4.11",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐、听歌时长与最近播放回传",
@@ -339,7 +339,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "Y07dBtzkQPZoG8PVTfJPiW3iR8wpW6wx2bTfu1P+Fbv02xFCnrcdEnbejc0dVqN9idqWMjOctZi55kJsYI1/Dg=="
+    value: "gUFbVX5gh843zBUsu5Uq3bT5NJ2mTz0JirztVl2v+9TDPAWMcYhoXK0G4OsRyhKGLnBHhH/nfqGaNuz0lrJfDQ=="
   }
 };
 // Invisible plugin logic
@@ -4938,7 +4938,9 @@ const __ceru_entry = (() => {
           if (!state) return;
           if (!reporter.pollLogged) {
             reporter.pollLogged = true;
-            ctx.log.info("播放进度心跳缺失，已改用状态轮询续报最近播放 / 听歌时长");
+            ctx.log.info(
+              "播放事件未持续推送，已启用状态轮询（仅用于累计听歌时长、检测切歌/播完；不会重复上报播放记录）"
+            );
           }
           onPlaybackForReport(state, "poll");
         }).catch(function(error) {
