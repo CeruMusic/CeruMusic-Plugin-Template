@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.4.8",
+  version: "2.4.10",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐、听歌时长与最近播放回传",
@@ -339,7 +339,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "mL/SWIqsYXpHMmWan3aqc0d4VMCQvwltTpdnph1ocNVjrQK4FuArxq40gZJ5uhIEF0PWYz2eQz5XUXY3mWcCCw=="
+    value: "Y07dBtzkQPZoG8PVTfJPiW3iR8wpW6wx2bTfu1P+Fbv02xFCnrcdEnbejc0dVqN9idqWMjOctZi55kJsYI1/Dg=="
   }
 };
 // Invisible plugin logic
@@ -1402,8 +1402,7 @@ const __ceru_entry = (() => {
   var STORAGE_DEVICE = "bodian.device";
   var STORAGE_REPORT = "bodian.report";
   var LISTEN_CHECK_INTERVAL_MS = 3e4;
-  var HISTORY_REPORT_AFTER_MS = 1e4;
-  var RECORD_INTERVAL_MS = 1e4;
+  var HISTORY_REPORT_AFTER_MS = 0;
   var MIN_REQUEST_GAP_MS = 420;
   var REQUEST_TIMEOUT_MS = 15e3;
   var MAX_RETRY = 3;
@@ -1851,6 +1850,21 @@ const __ceru_entry = (() => {
     query.sign = signBodianQuery(path, query);
     return account.client.request({ url: API + path, method: "GET", query, operation });
   }
+  function reportNowPlaying(account, musicId, status, operation) {
+    var session = account.require();
+    var id = num(musicId);
+    if (!Number.isSafeInteger(id) || id <= 0) return Promise.reject(makeError("UNSUPPORTED", "歌曲 ID 无效"));
+    var path = "/api/listen/music/change";
+    var query = {
+      uid: session.uid,
+      token: session.token,
+      timestamp: String(Date.now()),
+      mid: String(id),
+      status: String(status === void 0 ? 1 : status)
+    };
+    query.sign = signBodianQuery(path, query);
+    return account.client.request({ url: API + path, method: "GET", query, operation });
+  }
   function reportPlayHistory(account, musicId, operation) {
     var id = num(musicId);
     if (!Number.isSafeInteger(id) || id <= 0) {
@@ -1903,11 +1917,21 @@ const __ceru_entry = (() => {
     query.sign = signBodianQuery(path, query);
     return account.client.request({ url: API + path, method: "GET", query, operation });
   }
+  function fetchUserPub(account, uid, operation) {
+    var session = account.require();
+    var path = "/api/ucenter/users/pub/" + encodeURIComponent(str(uid));
+    return account.client.get(
+      path,
+      { uid: session.uid, token: session.token, fromUid: session.uid },
+      operation
+    );
+  }
   function reportMusicRecord(account, item, operation) {
     var id = num(item && item.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return Promise.reject(makeError("UNSUPPORTED", "歌曲 ID 无效"));
     }
+    var operate = item && item.operate !== void 0 ? num(item.operate) : 0;
     return postSignedBodianJson(
       account,
       "/api/service/music/record",
@@ -1921,7 +1945,7 @@ const __ceru_entry = (() => {
             pSrc: str(item && item.pSrc) || "推荐"
           }
         ],
-        operate: 0
+        operate
       },
       operation
     );
@@ -2218,6 +2242,14 @@ const __ceru_entry = (() => {
       operation
     );
   }
+  function fetchHotTopics(account, operation) {
+    var cred = account.credentials();
+    return account.client.get(
+      "/api/search/topic/word/list",
+      { uid: cred.uid, token: cred.token },
+      operation
+    );
+  }
   function fetchRecommendSongs(account, operation) {
     var cred = account.credentials();
     return account.client.get(
@@ -2459,6 +2491,36 @@ const __ceru_entry = (() => {
       layout: "list",
       items,
       onPlay: "discover.play"
+    };
+  }
+  function topicSection(id, title, topics, limit, pluginId) {
+    var items = [];
+    var max = Math.min(topics.length, limit || 12);
+    for (var i = 0; i < max; i++) {
+      var topic = topics[i];
+      var playlistId = num(topic && (topic.playlistId !== void 0 ? topic.playlistId : topic.id));
+      if (!Number.isSafeInteger(playlistId) || playlistId <= 0) continue;
+      items.push(
+        playlistToEntity(
+          pluginId,
+          {
+            id: playlistId,
+            name: str(topic.name),
+            pic: str(topic.pic),
+            description: str(topic.description),
+            creatorName: "热门话题"
+          },
+          "topic"
+        )
+      );
+    }
+    if (!items.length) return null;
+    return {
+      id,
+      title,
+      layout: "grid",
+      items,
+      onOpen: "library.open"
     };
   }
   function groupSections(module, groups, moduleName, maxGroups, pluginId) {
@@ -2864,8 +2926,21 @@ const __ceru_entry = (() => {
         for (var i = 0; i < list.length && picked.length < RECOMMEND_MODULE_LIMIT; i++) {
           if (RECOMMEND_MODULE_TYPES.indexOf(num(list[i].type)) >= 0) picked.push(list[i]);
         }
-        if (!picked.length) return [];
         var sections = [];
+        function appendHotTopics(current) {
+          return fetchHotTopics(account, operation).then(function(data2) {
+            var topics = data2 && data2.hotTopic || [];
+            var section = topicSection("discover-topics", "热门话题", topics, 12, ctx.plugin.id);
+            if (section) current.push(section);
+            return current;
+          }).catch(function(error) {
+            ctx.log.warn("波点热门话题加载失败，已跳过", {
+              message: error && error.message || ""
+            });
+            return current;
+          });
+        }
+        if (!picked.length) return appendHotTopics(sections);
         function next(index) {
           if (index >= picked.length) return Promise.resolve(sections);
           var module = picked[index];
@@ -2882,7 +2957,7 @@ const __ceru_entry = (() => {
             return next(index + 1);
           });
         }
-        return next(0);
+        return next(0).then(appendHotTopics);
       });
     }
     function invalidateDiscover() {
@@ -4185,7 +4260,13 @@ const __ceru_entry = (() => {
         profile: function() {
           return Promise.resolve(account.load()).then(function() {
             if (!account.isSignedIn()) throw makeError("AUTH_REQUIRED", "请先登录波点音乐账号");
-            return profileFromSession(account.session);
+            var uid = str(account.session.uid);
+            return fetchUserPub(account, uid, reportCall().operation).catch(function() {
+              return null;
+            }).then(function(data) {
+              var info = data && data.userInfo || account.session.userInfo || {};
+              return profileFromSession({ uid, userInfo: info });
+            });
           });
         },
         validate: function() {
@@ -4566,6 +4647,7 @@ const __ceru_entry = (() => {
       currentTrackId: "",
       trackDurationMs: 0,
       lastRecordAt: 0,
+      lastRecordKey: "",
       stages: null,
       stagesAt: 0,
       busy: false,
@@ -4638,6 +4720,7 @@ const __ceru_entry = (() => {
       reporter.currentKey = "";
       reporter.lastEventAt = 0;
       reporter.lastRealEventAt = 0;
+      reporter.lastRecordKey = "";
     }
     function ensureListenStages(operation) {
       var now = Date.now();
@@ -4798,12 +4881,12 @@ const __ceru_entry = (() => {
         reporter.busy = false;
       });
     }
-    function sendPlayRecord(trackId, posSec, durSec) {
+    function sendPlayRecord(trackId, posSec, durSec, operate) {
       if (!account.isSignedIn() || !trackId) return Promise.resolve(false);
       var operation = reportCall().operation;
       return reportMusicRecord(
         account,
-        { id: trackId, currentSpt: posSec, currentDur: durSec, pSrc: "推荐" },
+        { id: trackId, currentSpt: posSec, currentDur: durSec, pSrc: "推荐", operate },
         operation
       ).then(
         function() {
@@ -4820,37 +4903,25 @@ const __ceru_entry = (() => {
         }
       );
     }
-    function maybeRecordPlay() {
-      if (!reporter.enabled.history) return;
-      if (!reporter.currentTrackId) return;
-      var posSec = Math.max(0, Math.round(num(reporter.lastPosMs) / 1e3));
-      if (posSec < 5) return;
-      var now = Date.now();
-      if (now - reporter.lastRecordAt < RECORD_INTERVAL_MS) return;
-      reporter.lastRecordAt = now;
-      var durSec = Math.max(0, Math.round(num(reporter.trackDurationMs) / 1e3));
-      ctx.log.debug("波点播放记录上报", {
-        musicId: reporter.currentTrackId,
-        positionSeconds: posSec,
-        durationSeconds: durSec
-      });
-      sendPlayRecord(reporter.currentTrackId, posSec, durSec);
-    }
-    function flushPlayRecord() {
+    function flushPlayRecord(operate) {
       if (!reporter.enabled.history) return;
       if (!reporter.currentTrackId) return;
       if (!account.isSignedIn()) return;
-      if (Date.now() - reporter.lastRecordAt < 2e3) return;
-      var posSec = Math.max(0, Math.round(num(reporter.lastPosMs) / 1e3));
-      if (posSec < 1) return;
+      if (reporter.lastRecordKey === reporter.currentTrackId && Date.now() - reporter.lastRecordAt < 2e3) {
+        return;
+      }
       var durSec = Math.max(0, Math.round(num(reporter.trackDurationMs) / 1e3));
+      if (durSec < 1) return;
+      var posSec = durSec;
       reporter.lastRecordAt = Date.now();
+      reporter.lastRecordKey = reporter.currentTrackId;
       ctx.log.debug("波点播放记录补报", {
         musicId: reporter.currentTrackId,
         positionSeconds: posSec,
-        durationSeconds: durSec
+        durationSeconds: durSec,
+        operate: num(operate)
       });
-      sendPlayRecord(reporter.currentTrackId, posSec, durSec);
+      sendPlayRecord(reporter.currentTrackId, posSec, durSec, operate === void 0 ? 0 : operate);
     }
     function startProgressPoll() {
       if (reporter.progressTimer) return;
@@ -4894,13 +4965,28 @@ const __ceru_entry = (() => {
       var key = ref && ref.providerId === PROVIDER_ID && ref.id ? str(ref.id) : "";
       var now = Date.now();
       if (source !== "poll") reporter.lastRealEventAt = now;
+      if (str(state.status) === "paused") {
+        if (reporter.currentKey && key === reporter.currentKey) {
+          reporter.lastPosMs = num(state.positionMs, reporter.lastPosMs);
+          reporter.trackDurationMs = num(state.durationMs, reporter.trackDurationMs);
+          reporter.lastEventAt = 0;
+          stopProgressPoll();
+        }
+        return;
+      }
       if (!key || str(state.status) !== "playing") {
         if (reporter.currentKey) {
-          flushPlayRecord();
+          if (key === reporter.currentKey) {
+            reporter.lastPosMs = num(state.positionMs, reporter.lastPosMs);
+            reporter.trackDurationMs = num(state.durationMs, reporter.trackDurationMs);
+          }
+          flushPlayRecord(0);
           ctx.log.debug("波点最近播放跟踪结束", {
             musicId: reporter.currentKey,
             status: str(state.status)
           });
+          delete reporter.historySent[reporter.currentKey];
+          if (reporter.historySentSkipKey === reporter.currentKey) reporter.historySentSkipKey = "";
         }
         reporter.currentKey = "";
         reporter.lastEventAt = 0;
@@ -4909,7 +4995,11 @@ const __ceru_entry = (() => {
         return;
       }
       var pos = num(state.positionMs, 0);
-      if (reporter.currentKey && key !== reporter.currentKey) flushPlayRecord();
+      if (reporter.currentKey && key !== reporter.currentKey) {
+        flushPlayRecord(5);
+        delete reporter.historySent[reporter.currentKey];
+        if (reporter.historySentSkipKey === reporter.currentKey) reporter.historySentSkipKey = "";
+      }
       reporter.currentTrackId = key;
       reporter.lastPosMs = pos;
       reporter.trackDurationMs = num(state.durationMs, 0);
@@ -4924,10 +5014,18 @@ const __ceru_entry = (() => {
         reporter.lastEventAt = now;
         reporter.lastRecordAt = 0;
         startProgressPoll();
+        if (reporter.enabled.history && account.isSignedIn()) {
+          try {
+            reportNowPlaying(account, key, 1, reportCall().operation).catch(function(error) {
+              ctx.log.debug("波点正在听状态上报失败（不影响播放）", reportErrorData(error));
+            });
+          } catch (error) {
+          }
+        }
         maybeReportHistory(key, pos);
-        maybeRecordPlay();
         return;
       }
+      if (!reporter.progressTimer) startProgressPoll();
       var delta = now - reporter.lastEventAt;
       if (delta > 0 && delta < 2e4) {
         reporter.listenMs += delta;
@@ -4936,7 +5034,6 @@ const __ceru_entry = (() => {
       reporter.lastEventAt = now;
       maybeReportHistory(key, pos);
       maybeReportListen();
-      maybeRecordPlay();
     }
     function startReportSubscription() {
       if (reporter.unsub) return;
