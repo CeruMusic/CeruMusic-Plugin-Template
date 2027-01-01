@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.4.7",
+  version: "2.4.8",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐、听歌时长与最近播放回传",
@@ -339,7 +339,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "B0dReGau02zkNLfYKKixHV76lHJhjR9E2Iaf9TzWl2An7GqRkk+rnPE+l16OPZPwRYiHRdbwBe/gkM6eWw37BQ=="
+    value: "mL/SWIqsYXpHMmWan3aqc0d4VMCQvwltTpdnph1ocNVjrQK4FuArxq40gZJ5uhIEF0PWYz2eQz5XUXY3mWcCCw=="
   }
 };
 // Invisible plugin logic
@@ -1401,9 +1401,9 @@ const __ceru_entry = (() => {
   var STORAGE_SESSION = "bodian.session";
   var STORAGE_DEVICE = "bodian.device";
   var STORAGE_REPORT = "bodian.report";
-  var LISTEN_REPORT_INTERVAL_MS = 6e4;
+  var LISTEN_CHECK_INTERVAL_MS = 3e4;
   var HISTORY_REPORT_AFTER_MS = 1e4;
-  var RECORD_INTERVAL_MS = 3e4;
+  var RECORD_INTERVAL_MS = 1e4;
   var MIN_REQUEST_GAP_MS = 420;
   var REQUEST_TIMEOUT_MS = 15e3;
   var MAX_RETRY = 3;
@@ -4561,6 +4561,7 @@ const __ceru_entry = (() => {
       currentKey: "",
       lastEventAt: 0,
       listenMs: 0,
+      listenCheckMs: 0,
       historySent: {},
       currentTrackId: "",
       trackDurationMs: 0,
@@ -4633,6 +4634,7 @@ const __ceru_entry = (() => {
       reporter.stagesAt = 0;
       reporter.historySent = {};
       reporter.listenMs = 0;
+      reporter.listenCheckMs = 0;
       reporter.currentKey = "";
       reporter.lastEventAt = 0;
       reporter.lastRealEventAt = 0;
@@ -4646,18 +4648,26 @@ const __ceru_entry = (() => {
         return data;
       });
     }
-    function sendListenReport() {
+    function sendListenReport(force) {
       return Promise.resolve(account.load()).then(function() {
         if (!account.isSignedIn()) return null;
         var operation = reportCall().operation;
         return ensureListenStages(operation).then(function(task) {
-          var list = task && task.list || [];
+          var list = (task && task.list || []).slice();
+          list.sort(function(a, b) {
+            return num(a && a.stage) - num(b && b.stage);
+          });
+          var totalSec = num(task && task.listenTime);
+          var localSec = Math.max(0, Math.floor(num(reporter.listenMs) / 1e3));
+          var effectiveSec = Math.max(totalSec, localSec);
           var target = null;
           for (var i = 0; i < list.length; i++) {
-            if (String(list[i] && list[i].status) === "2") {
-              target = list[i];
-              break;
-            }
+            var item = list[i];
+            if (String(item && item.status) !== "2") continue;
+            var needSec = num(item && item.stage) * 60;
+            if (!force && !(needSec > 0 && effectiveSec >= needSec)) continue;
+            target = item;
+            break;
           }
           if (!target) return null;
           return reportListenStage(account, target.id, operation).then(function(data) {
@@ -4665,12 +4675,17 @@ const __ceru_entry = (() => {
             reporter.stats.lastListenAt = Date.now();
             reporter.stats.lastError = "";
             reporter.stagesAt = 0;
+            ctx.log.info("波点听歌时长回传成功", {
+              stageId: target.id,
+              stageMinutes: num(target && target.stage),
+              listenTime: num(data && data.listenTime)
+            });
             return { stageId: target.id, listenTime: num(data && data.listenTime) };
           });
         });
       }).catch(function(error) {
         reporter.stats.lastError = error && error.message || "listen-report";
-        ctx.log.warn("波点听歌时长回传失败（不影响播放）", { message: error && error.message || "" });
+        ctx.log.warn("波点听歌时长回传失败（不影响播放）", reportErrorData(error));
         return null;
       });
     }
@@ -4774,10 +4789,11 @@ const __ceru_entry = (() => {
     }
     function maybeReportListen() {
       if (!reporter.enabled.listen || reporter.busy) return;
-      if (reporter.listenMs < LISTEN_REPORT_INTERVAL_MS) return;
-      reporter.listenMs = 0;
+      if (reporter.listenCheckMs < LISTEN_CHECK_INTERVAL_MS) return;
+      reporter.listenCheckMs = 0;
+      if (!account.isSignedIn()) return;
       reporter.busy = true;
-      sendListenReport().catch(function() {
+      sendListenReport(false).catch(function() {
       }).then(function() {
         reporter.busy = false;
       });
@@ -4814,6 +4830,22 @@ const __ceru_entry = (() => {
       reporter.lastRecordAt = now;
       var durSec = Math.max(0, Math.round(num(reporter.trackDurationMs) / 1e3));
       ctx.log.debug("波点播放记录上报", {
+        musicId: reporter.currentTrackId,
+        positionSeconds: posSec,
+        durationSeconds: durSec
+      });
+      sendPlayRecord(reporter.currentTrackId, posSec, durSec);
+    }
+    function flushPlayRecord() {
+      if (!reporter.enabled.history) return;
+      if (!reporter.currentTrackId) return;
+      if (!account.isSignedIn()) return;
+      if (Date.now() - reporter.lastRecordAt < 2e3) return;
+      var posSec = Math.max(0, Math.round(num(reporter.lastPosMs) / 1e3));
+      if (posSec < 1) return;
+      var durSec = Math.max(0, Math.round(num(reporter.trackDurationMs) / 1e3));
+      reporter.lastRecordAt = Date.now();
+      ctx.log.debug("波点播放记录补报", {
         musicId: reporter.currentTrackId,
         positionSeconds: posSec,
         durationSeconds: durSec
@@ -4864,6 +4896,7 @@ const __ceru_entry = (() => {
       if (source !== "poll") reporter.lastRealEventAt = now;
       if (!key || str(state.status) !== "playing") {
         if (reporter.currentKey) {
+          flushPlayRecord();
           ctx.log.debug("波点最近播放跟踪结束", {
             musicId: reporter.currentKey,
             status: str(state.status)
@@ -4876,6 +4909,7 @@ const __ceru_entry = (() => {
         return;
       }
       var pos = num(state.positionMs, 0);
+      if (reporter.currentKey && key !== reporter.currentKey) flushPlayRecord();
       reporter.currentTrackId = key;
       reporter.lastPosMs = pos;
       reporter.trackDurationMs = num(state.durationMs, 0);
@@ -4895,7 +4929,10 @@ const __ceru_entry = (() => {
         return;
       }
       var delta = now - reporter.lastEventAt;
-      if (delta > 0 && delta < 2e4) reporter.listenMs += delta;
+      if (delta > 0 && delta < 2e4) {
+        reporter.listenMs += delta;
+        reporter.listenCheckMs += delta;
+      }
       reporter.lastEventAt = now;
       maybeReportHistory(key, pos);
       maybeReportListen();
@@ -4923,6 +4960,7 @@ const __ceru_entry = (() => {
           } catch (error) {
           }
           reporter.unsub = null;
+          flushPlayRecord();
           stopProgressPoll();
         });
       } catch (error) {
@@ -4984,7 +5022,7 @@ const __ceru_entry = (() => {
           };
         });
       }
-      return sendListenReport().then(function(result) {
+      return sendListenReport(true).then(function(result) {
         return {
           ok: !!result,
           kind: "listen",

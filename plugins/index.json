@@ -227,7 +227,7 @@
         "name": "music",
         "hue": 141
       },
-      "version": "2.4.7",
+      "version": "2.4.8",
       "description": "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐、听歌时长与最近播放回传",
       "author": "lemon",
       "license": "MIT",
@@ -235,7 +235,7 @@
       "entry": "plugin.js",
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/lemon.bodian-account/plugin.js",
-      "sha256": "27b21e8b21ef90c66f57fae93ced0e79beaa71eb18bb1d87ce00549b8b4c13c5"
+      "sha256": "f36c33d4a104a1e5e202f190b5e18550f8b6c5d2134bc8558aa6d8cdb7c2ff62"
     },
     {
       "id": "local.lan-remote",
