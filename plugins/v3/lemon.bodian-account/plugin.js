@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.4.11",
+  version: "2.4.12",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐、听歌时长与最近播放回传",
@@ -37,7 +37,7 @@ exports.manifest = {
         id: "recommend",
         kind: "web",
         module: "view.recommend",
-        title: "私人推荐",
+        title: "波点 · 私人推荐",
         presentation: {
           kind: "drawer",
           placement: "right",
@@ -270,7 +270,7 @@ exports.manifest = {
     pages: [
       {
         id: "bodian-recommend",
-        title: "私人推荐",
+        title: "波点 · 私人推荐",
         mount: "sidebar",
         view: "recommend",
         icon: {
@@ -339,7 +339,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "gUFbVX5gh843zBUsu5Uq3bT5NJ2mTz0JirztVl2v+9TDPAWMcYhoXK0G4OsRyhKGLnBHhH/nfqGaNuz0lrJfDQ=="
+    value: "orQOJJ5e6dvLaGYncB6REANJ+gEy4IohPbeKnuxGv9FaRwk+1sC343gE2XO5iH+V9OTuVrWbng4UArzEXTBiAA=="
   }
 };
 // Invisible plugin logic
