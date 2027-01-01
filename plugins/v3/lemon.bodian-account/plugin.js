@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.4.5",
+  version: "2.4.7",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐、听歌时长与最近播放回传",
@@ -339,7 +339,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "tyRqkzrNHccAmMh7SUHSMzvmmee1SBpyBC1rfrNhK60y6YsgYb+ZY8XXauAwZDWXat+zQgPg7QpO9WM6D9dqAw=="
+    value: "B0dReGau02zkNLfYKKixHV76lHJhjR9E2Iaf9TzWl2An7GqRkk+rnPE+l16OPZPwRYiHRdbwBe/gkM6eWw37BQ=="
   }
 };
 // Invisible plugin logic
@@ -4224,7 +4224,15 @@ const __ceru_entry = (() => {
           return Promise.all([
             loadPlaylists(operation),
             ctx.accounts.current("bodian"),
-            fetchHistoryTracks(account, 1, 1, 20, operation).catch(function() {
+            fetchHistoryTracks(account, 1, 1, 20, operation).then(function(data) {
+              var list = data && Array.isArray(data.list) ? data.list : [];
+              ctx.log.info("读取波点最近播放列表", {
+                total: num(data && data.total),
+                count: list.length
+              });
+              return data;
+            }).catch(function(error) {
+              ctx.log.warn("读取波点最近播放列表失败", reportErrorData(error));
               return null;
             }),
             fetchPlayData(account, operation).catch(function() {
@@ -4562,9 +4570,19 @@ const __ceru_entry = (() => {
       busy: false,
       historyFailStreak: 0,
       historyBlockedUntil: 0,
+      historyBlockedLogged: false,
+      historySentSkipKey: "",
+      lastHistory: null,
+      lastHistoryError: null,
+      progressTimer: null,
+      polling: false,
+      pollLogged: false,
+      pollWarned: false,
+      lastRealEventAt: 0,
       stats: {
         listenReports: 0,
         historyReports: 0,
+        historyAttempts: 0,
         recordReports: 0,
         lastListenAt: 0,
         lastHistoryAt: 0,
@@ -4577,6 +4595,17 @@ const __ceru_entry = (() => {
       call.permissionKey = "network";
       call.operation.id = "bodian-report-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e6).toString(36);
       return call;
+    }
+    function reportErrorData(error) {
+      var data = { message: error && error.message || "" };
+      if (error && error.bodianCode !== void 0) data.code = error.bodianCode;
+      if (error && error.fault && error.fault.code) data.fault = error.fault.code;
+      return data;
+    }
+    function noteHistoryAttempt(fields) {
+      reporter.lastHistory = fields;
+      if (fields && fields.ok) reporter.lastHistoryError = null;
+      else if (fields && fields.error) reporter.lastHistoryError = fields.error;
     }
     function loadReportPrefs() {
       return Promise.resolve(ctx.storage.get(STORAGE_REPORT)).then(function(saved) {
@@ -4599,12 +4628,14 @@ const __ceru_entry = (() => {
       });
     }
     function resetReportSession() {
+      stopProgressPoll();
       reporter.stages = null;
       reporter.stagesAt = 0;
       reporter.historySent = {};
       reporter.listenMs = 0;
       reporter.currentKey = "";
       reporter.lastEventAt = 0;
+      reporter.lastRealEventAt = 0;
     }
     function ensureListenStages(operation) {
       var now = Date.now();
@@ -4645,9 +4676,19 @@ const __ceru_entry = (() => {
     }
     function sendHistoryReport(musicId) {
       var id = num(musicId);
-      if (!Number.isSafeInteger(id) || id <= 0) return Promise.resolve(false);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        ctx.log.warn("波点最近播放回传跳过：歌曲 ID 无效", { musicId: str(musicId) });
+        return Promise.resolve(false);
+      }
+      var startedAt = Date.now();
+      reporter.stats.historyAttempts += 1;
+      ctx.log.debug("波点最近播放回传开始", { musicId: id });
       return Promise.resolve(account.load()).then(function() {
-        if (!account.isSignedIn()) return false;
+        if (!account.isSignedIn()) {
+          ctx.log.warn("波点最近播放回传跳过：尚未登录", { musicId: id });
+          noteHistoryAttempt({ ok: false, musicId: id, reason: "not-signed-in", at: startedAt });
+          return false;
+        }
         var operation = reportCall().operation;
         return reportPlayHistory(account, id, operation).then(
           function() {
@@ -4655,32 +4696,80 @@ const __ceru_entry = (() => {
             reporter.stats.lastHistoryAt = Date.now();
             reporter.stats.lastError = "";
             reporter.historyFailStreak = 0;
+            reporter.historyBlockedUntil = 0;
+            ctx.log.info("波点最近播放回传成功", {
+              musicId: id,
+              elapsedMs: Date.now() - startedAt
+            });
+            noteHistoryAttempt({
+              ok: true,
+              musicId: id,
+              at: Date.now(),
+              elapsedMs: Date.now() - startedAt
+            });
             return true;
           },
           function(error) {
+            var detail = reportErrorData(error);
             reporter.historySent[String(musicId)] = false;
-            reporter.stats.lastError = error && error.message || "history-report";
+            reporter.stats.lastError = detail.message || "history-report";
             reporter.historyFailStreak += 1;
             if (reporter.historyFailStreak >= 3) {
               reporter.historyBlockedUntil = Date.now() + 6e5;
-              ctx.log.warn("波点最近播放回传连续失败，已暂停 10 分钟后再试（不影响播放）", {
-                message: error && error.message || ""
-              });
+              reporter.historyBlockedLogged = false;
+              ctx.log.warn(
+                "波点最近播放回传连续失败，已暂停 10 分钟后再试（不影响播放）",
+                Object.assign({ musicId: id, failStreak: reporter.historyFailStreak }, detail)
+              );
             } else {
-              ctx.log.warn("波点最近播放回传失败（不影响播放）", { message: error && error.message || "" });
+              ctx.log.warn(
+                "波点最近播放回传失败（不影响播放）",
+                Object.assign({ musicId: id, failStreak: reporter.historyFailStreak }, detail)
+              );
             }
+            noteHistoryAttempt({
+              ok: false,
+              musicId: id,
+              at: Date.now(),
+              error: detail
+            });
             return false;
           }
         );
+      }).catch(function(error) {
+        var detail = reportErrorData(error);
+        reporter.stats.lastError = detail.message || "history-report";
+        ctx.log.warn("波点最近播放回传异常（不影响播放）", Object.assign({ musicId: id }, detail));
+        noteHistoryAttempt({ ok: false, musicId: id, at: Date.now(), error: detail });
+        return false;
       });
     }
     function maybeReportHistory(key, pos) {
       if (!reporter.enabled.history) return;
-      if (Date.now() < reporter.historyBlockedUntil) return;
-      if (!key || reporter.historySent[key]) return;
+      if (Date.now() < reporter.historyBlockedUntil) {
+        if (!reporter.historyBlockedLogged) {
+          reporter.historyBlockedLogged = true;
+          ctx.log.debug("波点最近播放回传处于熔断期，暂不上报", {
+            until: reporter.historyBlockedUntil
+          });
+        }
+        return;
+      }
+      if (!key) return;
+      if (reporter.historySent[key]) {
+        if (reporter.historySentSkipKey !== key) {
+          reporter.historySentSkipKey = key;
+          ctx.log.info("波点最近播放本会话已回传，跳过重复上报", { musicId: key });
+        }
+        return;
+      }
       if (num(pos) < HISTORY_REPORT_AFTER_MS) return;
-      if (!account.isSignedIn()) return;
+      if (!account.isSignedIn()) {
+        ctx.log.debug("波点最近播放回传跳过：尚未登录", { musicId: key, positionMs: num(pos) });
+        return;
+      }
       reporter.historySent[key] = true;
+      ctx.log.info("触发波点最近播放回传", { musicId: key, positionMs: num(pos) });
       sendHistoryReport(key);
     }
     function maybeReportListen() {
@@ -4707,7 +4796,10 @@ const __ceru_entry = (() => {
           return true;
         },
         function(error) {
-          ctx.log.warn("波点播放记录上报失败（不影响播放）", { message: error && error.message || "" });
+          ctx.log.warn(
+            "波点播放记录上报失败（不影响播放）",
+            Object.assign({ musicId: trackId }, reportErrorData(error))
+          );
           return false;
         }
       );
@@ -4721,17 +4813,66 @@ const __ceru_entry = (() => {
       if (now - reporter.lastRecordAt < RECORD_INTERVAL_MS) return;
       reporter.lastRecordAt = now;
       var durSec = Math.max(0, Math.round(num(reporter.trackDurationMs) / 1e3));
+      ctx.log.debug("波点播放记录上报", {
+        musicId: reporter.currentTrackId,
+        positionSeconds: posSec,
+        durationSeconds: durSec
+      });
       sendPlayRecord(reporter.currentTrackId, posSec, durSec);
     }
-    function onPlaybackForReport(state) {
+    function startProgressPoll() {
+      if (reporter.progressTimer) return;
+      if (typeof setInterval !== "function") return;
+      if (ctx.host && ctx.host.mode === "development") return;
+      reporter.progressTimer = setInterval(function() {
+        if (!reporter.currentKey) return;
+        if (!reporter.enabled.history && !reporter.enabled.listen) return;
+        if (Date.now() - reporter.lastRealEventAt < 7e3) return;
+        if (!ctx.player || typeof ctx.player.getState !== "function") return;
+        if (reporter.polling) return;
+        reporter.polling = true;
+        Promise.resolve(ctx.player.getState(radioEventCall())).then(function(state) {
+          if (!state) return;
+          if (!reporter.pollLogged) {
+            reporter.pollLogged = true;
+            ctx.log.info("播放进度心跳缺失，已改用状态轮询续报最近播放 / 听歌时长");
+          }
+          onPlaybackForReport(state, "poll");
+        }).catch(function(error) {
+          if (!reporter.pollWarned) {
+            reporter.pollWarned = true;
+            ctx.log.warn("播放状态轮询失败，最近播放可能无法更新", reportErrorData(error));
+          }
+        }).then(function() {
+          reporter.polling = false;
+        });
+      }, 5e3);
+      if (reporter.progressTimer && typeof reporter.progressTimer.unref === "function") {
+        reporter.progressTimer.unref();
+      }
+    }
+    function stopProgressPoll() {
+      if (!reporter.progressTimer) return;
+      if (typeof clearInterval === "function") clearInterval(reporter.progressTimer);
+      reporter.progressTimer = null;
+    }
+    function onPlaybackForReport(state, source) {
       if (!state) return;
       var ref = state.track && state.track.ref;
       var key = ref && ref.providerId === PROVIDER_ID && ref.id ? str(ref.id) : "";
       var now = Date.now();
+      if (source !== "poll") reporter.lastRealEventAt = now;
       if (!key || str(state.status) !== "playing") {
+        if (reporter.currentKey) {
+          ctx.log.debug("波点最近播放跟踪结束", {
+            musicId: reporter.currentKey,
+            status: str(state.status)
+          });
+        }
         reporter.currentKey = "";
         reporter.lastEventAt = 0;
         reporter.currentTrackId = "";
+        stopProgressPoll();
         return;
       }
       var pos = num(state.positionMs, 0);
@@ -4739,9 +4880,16 @@ const __ceru_entry = (() => {
       reporter.lastPosMs = pos;
       reporter.trackDurationMs = num(state.durationMs, 0);
       if (key !== reporter.currentKey) {
+        ctx.log.debug("波点最近播放开始跟踪", {
+          musicId: key,
+          positionMs: pos,
+          durationMs: reporter.trackDurationMs,
+          source: source || "event"
+        });
         reporter.currentKey = key;
         reporter.lastEventAt = now;
         reporter.lastRecordAt = 0;
+        startProgressPoll();
         maybeReportHistory(key, pos);
         maybeRecordPlay();
         return;
@@ -4768,12 +4916,14 @@ const __ceru_entry = (() => {
           radioEventCall()
         );
         reporter.unsub = typeof dispose === "function" ? dispose : null;
+        ctx.log.info("已订阅播放心跳，听歌时长 / 最近播放回传已启用");
         ctx.effects.add(function() {
           try {
             if (typeof dispose === "function") dispose();
           } catch (error) {
           }
           reporter.unsub = null;
+          stopProgressPoll();
         });
       } catch (error) {
         ctx.log.warn("无法订阅播放事件，听歌时长 / 最近播放回传已停用", {
@@ -4782,16 +4932,28 @@ const __ceru_entry = (() => {
       }
     }
     register("report.status", function() {
+      var sent = 0;
+      for (var key in reporter.historySent) {
+        if (Object.prototype.hasOwnProperty.call(reporter.historySent, key) && reporter.historySent[key]) sent += 1;
+      }
       return Promise.resolve({
         listen: !!reporter.enabled.listen,
         history: !!reporter.enabled.history,
         ready: !!reporter.ready,
+        currentTrackId: reporter.currentTrackId,
+        progressPolling: !!reporter.progressTimer,
+        lastRealEventAt: reporter.lastRealEventAt,
         listenSeconds: Math.round(reporter.listenMs / 1e3),
+        historySentCount: sent,
+        historyFailStreak: reporter.historyFailStreak,
         historyBlocked: Date.now() < reporter.historyBlockedUntil,
         historyBlockedUntil: reporter.historyBlockedUntil,
+        lastHistory: reporter.lastHistory,
+        lastHistoryError: reporter.lastHistoryError,
         stats: {
           listenReports: reporter.stats.listenReports,
           historyReports: reporter.stats.historyReports,
+          historyAttempts: reporter.stats.historyAttempts,
           recordReports: reporter.stats.recordReports,
           lastListenAt: reporter.stats.lastListenAt,
           lastHistoryAt: reporter.stats.lastHistoryAt,
@@ -4811,8 +4973,15 @@ const __ceru_entry = (() => {
       var kind = str(input && input.kind) || "listen";
       if (kind === "history") {
         var musicId = input ? input.musicId !== void 0 ? input.musicId : input.ref && input.ref.id : void 0;
+        if (musicId === void 0 || musicId === null || musicId === "") musicId = reporter.currentTrackId;
         return sendHistoryReport(musicId).then(function(ok) {
-          return { ok: !!ok, kind: "history" };
+          return {
+            ok: !!ok,
+            kind: "history",
+            musicId: num(musicId),
+            lastHistory: reporter.lastHistory,
+            lastHistoryError: reporter.lastHistoryError
+          };
         });
       }
       return sendListenReport().then(function(result) {
