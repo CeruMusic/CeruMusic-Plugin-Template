@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.soda-account",
   name: "汽水音乐",
-  version: "1.7.0",
+  version: "1.7.2",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：汽水音乐账号（抖音扫码）、独立歌单分区、发现页歌单与排行榜、私人推荐电台、歌曲评论、搜索与逐字歌词；支持电脑网关设置页，桌面完整功能，手机端通过电脑网关播放",
@@ -256,7 +256,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "gtvDpitvnA+hXsaZZjoSdPEMJld3PVMpVHRn6XjysSJ/Iw9aebKamRN1KHltc5IQTQYXGLPywCL4K1e1TqfSAw=="
+    value: "QNLhAt37dIRiqE2OOWsNgruRGsGHtFJw90kLvqZSY/LusHjyy1V6d+B85EpRbeX26XEUZepfHSqwKBnd1RqLCA=="
   }
 };
 // Invisible plugin logic
@@ -2355,7 +2355,7 @@ const __ceru_entry = (() => {
       return {
         tracks,
         collection: normalizeDiscoverPlaylist(payload.playlist),
-        nextCursor: rawNext && rawNext !== String(cursor || "") ? rawNext : void 0
+        nextCursor: payload.has_more !== false && rawNext && rawNext !== String(cursor || "") ? rawNext : void 0
       };
     }
     async function discoverPlaylistTracks(playlistId, cursor, limit, operation) {
@@ -2475,6 +2475,7 @@ const __ceru_entry = (() => {
       discoverPlaylistCategories,
       discoverCategoryPlaylists,
       discoverPlaylistTracks,
+      pcPlaylistTracks: discoverPlaylistTracks,
       carTrack,
       carAudio,
       h5Track,
@@ -3497,11 +3498,12 @@ const __ceru_entry = (() => {
       const items = [];
       const seenTrackIds = /* @__PURE__ */ new Set();
       let collectionRaw = null;
-      let nextToken = token;
+      let nextToken = token && token.startsWith("s:") ? void 0 : token;
       let nextCursor;
       let pages = 0;
       while (pages < 20 && items.length < MAX_PLAYLIST_PAGE_TRACKS) {
-        const result = meta.discover === true ? await client.discoverPlaylistTracks(id, nextToken, 100, operation) : await client.playlistTracks(id, String(meta.ownerId || ""), nextToken, 100, operation);
+        const startedCursor = nextToken;
+        const result = await client.pcPlaylistTracks(id, nextToken, 100, operation);
         pages++;
         if (!collectionRaw && result.collection) collectionRaw = result.collection;
         for (const raw of result.tracks || []) {
@@ -3520,11 +3522,11 @@ const __ceru_entry = (() => {
         nextCursor = result.nextCursor;
         if (!nextCursor) break;
         if (items.length >= MAX_PLAYLIST_PAGE_TRACKS) break;
-        if (meta.discover === true && nextToken === nextCursor) {
+        if (result.nextCursor === startedCursor) {
           nextCursor = void 0;
           break;
         }
-        nextToken = nextCursor;
+        nextToken = result.nextCursor;
       }
       let pageMeta = null;
       if (collectionRaw) {
@@ -3538,12 +3540,13 @@ const __ceru_entry = (() => {
       const cover = String(pageMeta && pageMeta.pic || meta.pic || "");
       const author = String(pageMeta && pageMeta.author || meta.author || "");
       const trackCount = Number(pageMeta && pageMeta.trackCount || meta.trackCount || 0) || 0;
+      const resolvedTrackCount = !token && !nextCursor ? items.length : Math.max(trackCount, items.length);
       const page = { items };
       if (nextCursor) page.nextCursor = nextCursor;
-      if (trackCount > 0) page.totalEstimate = trackCount;
+      if (resolvedTrackCount > 0) page.totalEstimate = resolvedTrackCount;
       page.name = name;
       page.playlist = {
-        trackCount: trackCount || void 0,
+        trackCount: resolvedTrackCount || void 0,
         description: String(pageMeta && pageMeta.description || meta.description || "") || void 0,
         author: author || void 0,
         artworkUrl: cover || void 0
@@ -5424,7 +5427,7 @@ const __ceru_entry = (() => {
   }
 
   // src/playback-server.js
-  var SERVICE_VERSION = "1.7.0";
+  var SERVICE_VERSION = "1.7.2";
   var publicBase = "";
   var gatewayBase = "";
   var gatewayToken = "";

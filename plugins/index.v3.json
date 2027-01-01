@@ -119,7 +119,7 @@
         "name": "music",
         "hue": 164
       },
-      "version": "1.7.0",
+      "version": "1.7.2",
       "description": "澜音 v3 插件：汽水音乐账号、独立歌单分区、发现页歌单与排行榜、电脑网关设置页、私人推荐、歌曲评论、搜索与逐字歌词；桌面完整功能，手机端通过电脑网关播放",
       "author": "lemon",
       "license": "MIT",
@@ -127,7 +127,7 @@
       "entry": "plugin.js",
       "apiVersion": 3,
       "download": "https://raw.githubusercontent.com/CeruMusic/CeruMusic-Plugin-Template/main/plugins/v3/lemon.soda-account/plugin.js",
-      "sha256": "bef829cb3353ff8c4240e3eba0152ad0215f7f40bb333c95f8038a04a739a205"
+      "sha256": "76c4a6c9af83a41dccb0a809f58dd6d6e746d78750dcf8d5449ef477344d99c0"
     },
     {
       "id": "local.lan-remote",
