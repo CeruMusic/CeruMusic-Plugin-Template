@@ -1,0 +1,15 @@
+{
+  "id": "lemon.soda-account",
+  "name": "汽水音乐",
+  "icon": {
+    "type": "preset",
+    "name": "music",
+    "hue": 164
+  },
+  "version": "1.7.2",
+  "description": "澜音 v3 插件：汽水音乐账号、独立歌单分区、发现页歌单与排行榜、电脑网关设置页、私人推荐、歌曲评论、搜索与逐字歌词；桌面完整功能，手机端通过电脑网关播放",
+  "author": "lemon",
+  "license": "MIT",
+  "source": "https://github.com/CeruMusic/CeruMusic-Plugin-Template/tree/main/plugins/v3/lemon.soda-account",
+  "entry": "plugin.js"
+}

@@ -2,7 +2,7 @@ exports.manifest = {
   manifestVersion: 3,
   id: "lemon.bodian-account",
   name: "波点音乐",
-  version: "2.4.11",
+  version: "2.4.13",
   author: "lemon",
   license: "MIT",
   description: "澜音 v3 插件：波点音乐账号（扫码 / 手机号）与音源，支持搜索、播放、歌词、歌单同步、歌曲收藏 / 取消收藏、私人推荐电台、发现页歌单 / 排行榜 / 个性化推荐、听歌时长与最近播放回传",
@@ -37,7 +37,7 @@ exports.manifest = {
         id: "recommend",
         kind: "web",
         module: "view.recommend",
-        title: "私人推荐",
+        title: "波点 · 私人推荐",
         presentation: {
           kind: "drawer",
           placement: "right",
@@ -270,7 +270,7 @@ exports.manifest = {
     pages: [
       {
         id: "bodian-recommend",
-        title: "私人推荐",
+        title: "波点 · 私人推荐",
         mount: "sidebar",
         view: "recommend",
         icon: {
@@ -339,7 +339,7 @@ exports.package = {
     algorithm: "ed25519",
     keyId: "sha256:731d9887e2cc51fb1da56ba06f3a9850a879e9a11af6b06abf57927f7013221e",
     publicKey: "MCowBQYDK2VwAyEAF67IN4aljtqoj2jn6QHy4R4S3jxrkTKK+JLw6vmp92I=",
-    value: "gUFbVX5gh843zBUsu5Uq3bT5NJ2mTz0JirztVl2v+9TDPAWMcYhoXK0G4OsRyhKGLnBHhH/nfqGaNuz0lrJfDQ=="
+    value: "dCXt402VNmFmINCjo9ZgiROfXS6erXVZE8c7S6FgjAYXchjYR7XBd3NkVb2v9Zv86IzNCH83hvl62YcSH6dBCQ=="
   }
 };
 // Invisible plugin logic
@@ -2334,11 +2334,30 @@ const __ceru_entry = (() => {
     }
     return out;
   }
+  function isKuwoImageUrl(url) {
+    var m = /^https?:\/\/([^/?#:]+)/i.exec(str(url).trim());
+    if (!m) return false;
+    var host = m[1].toLowerCase();
+    return host === "kuwo.cn" || /\.kuwo\.cn$/.test(host);
+  }
+  function normalizeCoverUrl(url) {
+    var value = str(url).trim();
+    if (!value) return "";
+    if (!isKuwoImageUrl(value)) return value;
+    value = value.replace(/(\/star\/albumcover\/)\d+(\/)/i, function(_match, head, tail) {
+      return head + "800" + tail;
+    });
+    value = value.replace(/_(\d+)\.(jpe?g|png|webp)(\?[^#]*)?$/i, function(match, size, ext, query) {
+      if (Number(size) >= 500) return match;
+      return "_500." + ext + (query || "");
+    });
+    return value;
+  }
   function songToEntity(pluginId, song) {
     var id = str(song.id !== void 0 ? song.id : song.rid);
     var name = str(song.name || song.songName);
     var artists = songArtists(song);
-    var pic = str(song.albumPic120 || song.albumPic || song.pic || song.artistPic);
+    var pic = normalizeCoverUrl(firstNonEmpty(song.albumPic, song.albumPic120, song.pic, song.artistPic));
     var durationSec = num(song.duration);
     var audios = songAudios(song);
     var data = {
@@ -2381,7 +2400,7 @@ const __ceru_entry = (() => {
   function playlistToEntity(pluginId, item, fallbackKind) {
     var id = str(item.id !== void 0 ? item.id : item.playlistId);
     var name = str(item.name || item.title);
-    var pic = str(item.pic || item.cover || item.albumPic);
+    var pic = normalizeCoverUrl(firstNonEmpty(item.pic, item.cover, item.albumPic));
     var count = num(item.musicCount !== void 0 ? item.musicCount : item.total);
     return {
       ref: {
@@ -2429,7 +2448,7 @@ const __ceru_entry = (() => {
   function chartToEntity(pluginId, board) {
     var id = str(board && board.id);
     var name = str(board && board.name) || "未命名榜单";
-    var pic = str(board && board.pic);
+    var pic = normalizeCoverUrl(str(board && board.pic));
     var pub = str(board && board.pub);
     return {
       ref: {
@@ -2562,7 +2581,7 @@ const __ceru_entry = (() => {
     }).filter(Boolean);
     var audios = Array.isArray(data.audios) ? data.audios : [];
     var durationSec = num(data.duration);
-    var pic = str(data.pic);
+    var pic = normalizeCoverUrl(str(data.pic));
     return {
       ref,
       title: str(data.name) || "未知歌曲",
@@ -3832,7 +3851,7 @@ const __ceru_entry = (() => {
           var first = list[0] || {};
           pageResult.playlist = {
             trackCount: total || items.length,
-            artworkUrl: str(meta.pic) || str(first.albumPic120 || first.albumPic || first.pic),
+            artworkUrl: normalizeCoverUrl(firstNonEmpty(meta.pic, first.albumPic, first.albumPic120, first.pic)),
             author: str(meta.author || first.creatorName || first.artist),
             description: str(meta.description)
           };
@@ -4058,7 +4077,7 @@ const __ceru_entry = (() => {
                 out.name = str(first.playlistName) || "波点歌单 " + playlistId;
                 out.playlist = {
                   trackCount: total,
-                  artworkUrl: str(first.albumPic120 || first.albumPic)
+                  artworkUrl: normalizeCoverUrl(firstNonEmpty(first.albumPic, first.albumPic120))
                 };
               }
               return out;
